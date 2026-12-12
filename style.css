@@ -533,3 +533,4 @@ html.on-log .toast{bottom:calc(200px + env(safe-area-inset-bottom,0px))}
   box-shadow:0 10px 28px rgba(10,16,26,.28);transition:none}
 html.tile-dragging,html.tile-dragging *{cursor:grabbing !important}
 html.tile-dragging .home-tiles .tile:not(.drag-src){transition:transform .12s}
+.v-heard{margin:4px 0 10px;font-size:16px;font-weight:700;text-align:center}

@@ -30,18 +30,6 @@ function clip(a,b,mode){
   }
   return out.sort((x,y)=>x.s-y.s);
 }
-function recentNames(catId, n){
-  const all=[];
-  for(const day of Object.values(S.days)) for(const e of day.entries) if(!catId || e.cat===catId) all.push(e);
-  all.sort((a,b)=>b.start-a.start);
-  const seen=new Set(), out=[];
-  for(const e of all){
-    if(catOf(e.cat).gone) continue;
-    const k=e.cat+"\u0001"+e.name; if(seen.has(k)) continue;
-    seen.add(k); out.push({cat:e.cat,name:e.name}); if(out.length>=n) break;
-  }
-  return out;
-}
 
 function frequentNames(n, exclude){
   const since=Date.now()-14*24*H, map={};
@@ -424,11 +412,8 @@ function renderMini(ready){
   }
   h+='<div class="mini-other">';
   if(UI.miniOther || !quick.length){
-    h+='<p class="sub-note" style="margin:10px 0 6px">'+(quick.length?"カテゴリを選んでください":"始める行動のカテゴリを選んでください")+'</p><div class="mini-quick">'+activeCats().map(c=>
-      '<button class="chip" style="--c:'+esc(c.color)+'" data-cat="'+esc(c.id)+'" aria-pressed="'+(UI.selCat===c.id)+'"><i class="dot"></i><span>'+esc(c.name)+'</span></button>').join("")+'</div>';
-    if(UI.selCat){
-      h+='<div class="row"><input id="nameInput" type="text" autocomplete="off" placeholder="'+esc(catOf(UI.selCat).name)+'で何をする？" aria-label="行動の名前"><button class="btn primary" data-action="start">開始</button></div>';
-    }
+    h+='<p class="sub-note" style="margin:10px 0 6px">'+(quick.length?"カテゴリを選んでください":"始めるカテゴリを選んでください")+'</p><div class="mini-quick">'+activeCats().map(c=>
+      '<button class="chip" style="--c:'+esc(c.color)+'" data-start-cat="'+esc(c.id)+'" data-start-name="'+esc(c.name)+'"><i class="dot"></i><span>'+esc(c.name)+'</span></button>').join("")+'</div>';
   }else{
     h+='<button class="link" data-action="mini-other">ほかの行動を始める</button>';
   }
@@ -755,9 +740,6 @@ function renderSettings(){
     '</div>'+
     '<p class="sub-note" style="text-align:center;margin-top:18px">記録はあなたの Google スプレッドシートに保存されます。</p>';
 }
-function placeholderFor(id){
-  return ({dx:"AI駆動開発の調査",ca:"1on1の準備",om:"インタビュー記事の執筆",side:"Uber Eats配達",study:"NestJSの学習",meal:"昼ごはん",home:"洗濯",move:"通勤",fun:"ゲーム",other:"買い物"})[id] || "やったこと";
-}
 
 /* ---------- 分析 ---------- */
 /** いま見ている期間（日・週・月・全期間）。UI.anOffset は日・週・月の単位でいくつ前か */
@@ -1045,7 +1027,6 @@ function entryModal(entryId, defaultDay, pre){
   openModal(
     '<h3>'+(found?"記録を直す":"行動を追加する")+'</h3>'+
     '<div class="field"><label for="f-cat">カテゴリ</label><select id="f-cat">'+catOptions(cat)+'</select></div>'+
-    '<div class="field"><label for="f-name">行動の名前</label><input id="f-name" type="text" value="'+esc(name)+'" autocomplete="off"></div>'+
     '<div class="field"><label for="f-date">日付（始めた日）</label><input id="f-date" type="date" value="'+date+'"></div>'+
     '<div class="grid2"><div class="field"><label for="f-st">開始</label><input id="f-st" type="time" value="'+st+'"></div>'+
     '<div class="field"><label for="f-en">終了</label><input id="f-en" type="time" value="'+en+'"></div></div>'+
@@ -1066,7 +1047,7 @@ function entryModal(entryId, defaultDay, pre){
       }
       $("f-save").onclick=()=>{
         const err=m=>{ $("f-err").textContent=m; };
-        const c=$("f-cat").value, nm=$("f-name").value.trim()||catOf(c).name;
+        const c=$("f-cat").value, nm=(found && found.e.cat===c && name) ? name : catOf(c).name;   // 名前の欄はない。カテゴリを変えたらカテゴリ名にする
         const d=$("f-date").value, sv=$("f-st").value, ev=$("f-en").value;
         if(!d || !sv) return err("日付と開始時刻を入れてください");
         const sameDay = found && d===dayKey(found.e.start);
@@ -1193,28 +1174,6 @@ function catsModal(addNew){
     });
 }
 
-/* ---------- category quick start ---------- */
-function catStartModal(catId){
-  if(!canAct()) return;
-  const c=catOf(catId);
-  const rc=recentNames(catId,6);
-  openModal(
-    '<h3 class="sheet-title" style="--c:'+esc(c.color)+'"><span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+esc(c.name)+'で何をしますか</h3>'+
-    '<div class="row"><input id="q-name" type="text" enterkeyhint="go" autocomplete="off" placeholder="例：'+esc(placeholderFor(c.id))+'" aria-label="行動の名前"><button class="btn primary" id="q-go" style="white-space:nowrap">開始</button></div>'+
-    (rc.length ? '<p class="sub-note">最近の'+esc(c.name)+'</p><div class="chips" id="q-recent">'+rc.map((r,i)=>'<button class="chip" style="--c:'+esc(c.color)+'" data-i="'+i+'"><span>'+esc(r.name)+'</span></button>').join("")+'</div>'
-      : '<p class="sub-note">名前を空のまま開始すると「'+esc(c.name)+'」として記録します。</p>')+
-    '<div class="sheet-actions" style="margin-top:12px"><span class="right"><button class="btn ghost" id="q-cancel">やめる</button></span></div>',
-    sheet=>{
-      const $=id=>sheet.querySelector("#"+id);
-      const go=name=>{ modalRoot.innerHTML=""; startAct(catId, name); };
-      $("q-go").onclick=()=>go($("q-name").value);
-      $("q-name").addEventListener("keydown",e=>{ if(e.key==="Enter" && !e.isComposing){ e.preventDefault(); go($("q-name").value); } });
-      const rec=$("q-recent"); if(rec) rec.onclick=e=>{ const b=e.target.closest("[data-i]"); if(!b) return; go(rc[+b.dataset.i].name); };
-      $("q-cancel").onclick=closeModal;
-      if(finePointer()) try{ $("q-name").focus(); }catch(e){}   // スマホではキーボードで候補が隠れないよう、自動では出さない
-    }, {bottom:true});
-}
-
 function renderSetup(){
   const c=Store.cfg||{};
   return '<section class="section setup">'+
@@ -1319,7 +1278,7 @@ function openVoice(initial){
   const dict=initial? null : S.dict;
   let started=null;
   if(dict){ try{ started=dict.start(); }catch(e){ started=Promise.reject(e); } }
-  let text="", partial="", handled=false, mode=dict?"listen":"type", vcat=null, timer=null;
+  let text="", partial="", handled=false, mode=dict?"listen":"type", vcat=null, vname="", timer=null;
   const subs=[];
   openModal(
     '<h3>話して記録</h3>'+
@@ -1349,7 +1308,8 @@ function openVoice(initial){
       };
       const drawConfirm=(r)=>{
         mode="confirm"; vcat=r.cat;
-        area.innerHTML='<div class="field"><label for="v-name">行動の名前</label><input id="v-name" type="text" autocomplete="off" value="'+esc(r.name)+'"></div>';
+        vname=r.name;
+        area.innerHTML='<p class="v-heard">「'+esc(r.name)+'」</p>';
         const box=$("v-confirm");
         const paint=()=>{ box.innerHTML='<p class="sub-note" style="margin:0">カテゴリを選んでください</p><div class="cats v-cats">'+activeCats().map(c=>
           '<button class="cat" style="--c:'+esc(c.color)+'" data-vcat="'+esc(c.id)+'" aria-pressed="'+(vcat===c.id)+'"><i class="dot"></i>'+esc(c.name)+'</button>').join("")+'</div>'; };
@@ -1375,7 +1335,7 @@ function openVoice(initial){
       go.onclick=()=>{
         showErr("");
         if(mode==="confirm"){
-          const nm=$("v-name").value.trim();
+          const nm=String(vname||"").trim();
           if(!vcat) return showErr("カテゴリを選んでください");
           handled=true; finish(); startAct(vcat, nm||catOf(vcat).name); toast("「"+(nm||catOf(vcat).name)+"」を開始しました"); return;
         }
@@ -1439,7 +1399,7 @@ document.getElementById("app").addEventListener("click",e=>{
   if(d.goCat){ const cur=current(); if(cur && cur.e.cat===d.goCat) return; startAct(d.goCat, catOf(d.goCat).name); return; }
   if(d.shift){ shiftStart(+d.shift); return; }
   if(d.startCat){ const cur=current(); if(cur && cur.e.cat===d.startCat && cur.e.name===d.startName) return; startAct(d.startCat, d.startName); return; }
-  if(d.cat && !document.documentElement.classList.contains("is-mini")){ catStartModal(d.cat); return; }
+  if(d.cat && !document.documentElement.classList.contains("is-mini")){ startAct(d.cat, catOf(d.cat).name); return; }
   if(d.cat){ UI.selCat = UI.selCat===d.cat ? null : d.cat; render(); const n=document.getElementById("nameInput"); if(n && window.matchMedia("(pointer:fine)").matches) n.focus(); return; }
   if(d.edit){ entryModal(d.edit); return; }
   if(d.range){ UI.range=d.range; UI.anOffset=0; UI.anSel=null; render(); return; }
