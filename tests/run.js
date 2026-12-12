@@ -82,6 +82,23 @@ test("カテゴリ名を変えるとシートの表示も変わる", () => {
   const rows = g.sheet().getSheetByName("記録").rows.slice(1).filter(r => r[8]==="dx");
   assert.ok(rows.length>0 && rows.every(r => r[4]==="DX部門"));
 });
-test("設定用リンクを作れる", () => { C.showSetupLink(); assert.ok(g.logs.some(l => l.includes("#setup="))); });
+const setupPayload = () => { const l=g.logs.find(l => l.includes("#setup=")); return l && JSON.parse(Buffer.from(l.split("#setup=")[1], "base64url").toString()); };
+test("DEPLOYMENT_ID がないと、設定方法を出してリンクは作らない", () => {
+  g.logs.length=0; C.showSetupLink();
+  assert.ok(!setupPayload()); assert.ok(g.logs.some(l => l.includes("DEPLOYMENT_ID")));
+});
+test("設定用リンクは DEPLOYMENT_ID の公開用 URL（/exec）を使う", () => {
+  g.props.DEPLOYMENT_ID = "AKfycbTESTdeploymentID_123-abc";
+  g.logs.length=0; C.showSetupLink();
+  const p = setupPayload();
+  assert.equal(p.api, "https://script.google.com/macros/s/AKfycbTESTdeploymentID_123-abc/exec");
+  assert.equal(p.token, token);
+  assert.ok(!g.logs.some(l => l.includes("/dev")));   // ScriptApp のテスト用 URL は使わない
+});
+test("DEPLOYMENT_ID に URL をまるごと入れても ID を取り出す", () => {
+  g.props.DEPLOYMENT_ID = " https://script.google.com/macros/s/AKfycbTESTdeploymentID_123-abc/exec ";
+  g.logs.length=0; C.showSetupLink();
+  assert.equal(setupPayload().api, "https://script.google.com/macros/s/AKfycbTESTdeploymentID_123-abc/exec");
+});
 
 console.log("\n"+pass+" 件 OK"+(process.exitCode? "（失敗あり）" : ""));

@@ -41,11 +41,21 @@ function setup(){
   Logger.log("このあと「デプロイ」→ ウェブアプリとして公開し、showSetupLink を実行してください。");
 }
 
-/** 画面の初期設定用リンクを表示します（ウェブアプリとして公開したあとに実行） */
+/**
+ * 画面の初期設定用リンクを表示します（ウェブアプリとして公開したあとに実行）
+ * ScriptApp.getService().getUrl() はエディタから実行すると持ち主しか使えないテスト用 URL を返すことがあるため、
+ * スクリプト プロパティ DEPLOYMENT_ID（公開用のデプロイ ID）から URL を組み立てます。
+ */
 function showSetupLink(){
-  var url=ScriptApp.getService().getUrl();
-  var token=PropertiesService.getScriptProperties().getProperty("TOKEN");
-  if(!url){ Logger.log("まだウェブアプリとして公開されていません。先にデプロイしてください。"); return; }
+  var props=PropertiesService.getScriptProperties();
+  var url=publicUrl_(props.getProperty("DEPLOYMENT_ID"));
+  var token=props.getProperty("TOKEN");
+  if(!url){
+    Logger.log("公開用のデプロイ ID（DEPLOYMENT_ID）がまだ設定されていません。次の手順で設定してから、もう一度実行してください。");
+    Logger.log("1. 左の歯車「プロジェクトの設定」→ いちばん下の「スクリプト プロパティ」→「スクリプト プロパティを追加」");
+    Logger.log("2. プロパティに DEPLOYMENT_ID、値に clasp deploy で出たデプロイ ID（AKfycb… で始まる長い文字）を入れて「保存」");
+    return;
+  }
   var payload=Utilities.base64EncodeWebSafe(JSON.stringify({api:url, token:token}));
   Logger.log("ウェブアプリのURL: "+url);
   Logger.log("合言葉（token）: "+token);
@@ -255,6 +265,13 @@ function withLock_(fn){
   var lock=LockService.getScriptLock();
   if(!lock.tryLock(20000)) throw err_("busy", "混み合っています。少し待ってからもう一度試してください");
   try{ return fn(); } finally { lock.releaseLock(); }
+}
+/** デプロイ ID から公開用（/exec）の URL を作る。URL をまるごと貼られても ID だけ取り出す */
+function publicUrl_(id){
+  var s=String(id||"").trim();
+  var m=s.match(/\/macros\/s\/([^\/?#]+)/); if(m) s=m[1];
+  if(!/^[A-Za-z0-9_-]{20,}$/.test(s)) return "";
+  return "https://script.google.com/macros/s/"+s+"/exec";
 }
 function err_(code, msg){ var e=new Error(msg); e.code=code; e.userMessage=msg; return e; }
 function errBody_(ex){ return {ok:false, code:ex.code||"error", message:ex.userMessage||String(ex && ex.message || ex)}; }

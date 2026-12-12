@@ -32,17 +32,24 @@ function makeSpreadsheet(){
     insertSheet(n){ const s=makeSheet(n); sheets.push(s); return s; } };
 }
 
+// テストでは操作が同じミリ秒に重なり、開始時刻が同じ記録ができて順番が決まらなくなる。
+// 本物では操作のあいだに何秒も空くので、にせものの時計は呼ぶたびに 1 秒ずつ進める。
+class TickingDate extends Date {
+  static now(){ TickingDate.t = Math.max((TickingDate.t||0)+1000, Date.now()); return TickingDate.t; }
+}
+
 function loadGas(){
   const props={}, logs=[];
   let ss=null;
   const ctx = {
-    console, Date, Math, JSON, Set, Object, Array, String, Number, encodeURIComponent, isFinite,
+    console, Date: TickingDate, Math, JSON, Set, Object, Array, String, Number, encodeURIComponent, isFinite,
     Logger: { log: m => logs.push(String(m)) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k,v) => { props[k]=String(v); } }) },
     SpreadsheetApp: { create: () => (ss = makeSpreadsheet()), openById: () => { if(!ss) throw new Error("none"); return ss; } },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock(){} }) },
     Utilities: { getUuid: () => "1234-5678-abcd", base64EncodeWebSafe: s => Buffer.from(s).toString("base64url") },
-    ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/TEST/exec" }) },
+    // 本物もエディタから実行するとテスト用（/dev）の URL を返すことがある
+    ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/TEST/dev" }) },
     ContentService: { MimeType:{JSON:"json", TEXT:"text"}, createTextOutput: s => ({ body:s, setMimeType(){ return this; } }) }
   };
   vm.createContext(ctx);

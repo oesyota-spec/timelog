@@ -129,7 +129,11 @@ const Store = {
       // text/plain で送ると、GAS でも追加の確認（プリフライト）なしで受け取れる
       res=await fetch(this.cfg.api, {method:"POST", redirect:"follow", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(Object.assign({token:this.cfg.token}, payload))});
     }
-    }catch(e){ throw {code:"network", message:"インターネットにつながっていません"}; }
+    }catch(e){
+      // fetch 自体の失敗：ネットが切れているか、URL の違い・GAS のエラーページなどで返事を読めなかった
+      const offline=typeof navigator!=="undefined" && navigator.onLine===false;
+      throw {code:"network", message: offline ? "インターネットにつながっていません" : "保存先（GAS）に届きませんでした。接続の設定のURLを確かめてください"};
+    }
     let body=null;
     try{ body=await res.json(); }catch(e){ throw {code:"bad_response", message:"窓口から正しい返事がありませんでした（URLやデプロイを確かめてください）"}; }
     if(!body || body.ok===false) throw {code:(body&&body.code)||"error", message:(body&&body.message)||"保存先でエラーが起きました"};
@@ -389,7 +393,7 @@ function renderMini(ready){
 }
 function footer(){
   if(S.mode!=="cloud") return "";
-  const sync = Store.error ? '<span class="sync-state off">未送信の変更があります（'+esc(Store.error)+'）</span>' :
+  const sync = Store.error ? '<span class="sync-state off">'+(Store.unsent().empty ? '保存先とつながっていません' : '未送信の変更があります')+'（'+esc(Store.error)+'）</span>' :
                (!Store.unsent().empty ? '<span class="sync-state">送信中…</span>' : '<span class="sync-state">保存済み</span>');
   return '<div class="foot">'+sync+
     '<div class="foot-links"><button class="link" data-action="shortcuts">ショートカット用のURL</button>'+

@@ -57,7 +57,16 @@ npx @google/clasp push --user private
 npx @google/clasp deploy --description "初回" --user private
 ```
 
-出てきた **デプロイ ID**（`AKfycb…` で始まる長い文字）をメモしておきます。
+出てきた **デプロイ ID**（`AKfycb…` で始まる長い文字）をメモしておきます（`private/deployment-id.txt` に保存しておくと安心です。GitHub には上がりません）。
+
+続けて、このデプロイ ID を GAS にも覚えさせます（1-5 の設定用リンクで使います）。
+
+1. Apps Script のエディタで、左の歯車「**プロジェクトの設定**」を開く
+2. いちばん下の「**スクリプト プロパティ**」→「スクリプト プロパティを追加」
+3. プロパティに `DEPLOYMENT_ID`、値にメモしたデプロイ ID を入れて「**保存**」
+
+> デプロイの一覧（`clasp deployments`）には `@HEAD` と付いた別の ID も出ますが、これは持ち主しか使えないテスト用です。使わないでください。
+
 「アクセスできるユーザー：全員」「実行するユーザー：自分」は `appsscript.json` で設定済みです。
 （エディタの「デプロイ」→「新しいデプロイ」→ 種類「ウェブアプリ」で公開しても同じです）
 
@@ -82,8 +91,10 @@ npx @google/clasp deploy --description "初回" --user private
 ### 1-5. Mac と iPhone をつなぐ
 
 1. Apps Script のエディタで **showSetupLink** を実行
-2. ログに出た「設定用リンク」（`…github.io/timelog/#setup=…`）を、**Mac と iPhone でそれぞれ 1 回** 開く
-3. iPhone は Safari で開き、共有ボタン →「ホーム画面に追加」
+   （「DEPLOYMENT_ID がまだ設定されていません」と出たら、1-3 の後半の手順でスクリプト プロパティに入れてから、もう一度実行）
+2. ログに出た「ウェブアプリの URL」が `https://script.google.com/macros/s/<1-3 のデプロイ ID>/exec` になっていることを確かめる
+3. ログに出た「設定用リンク」（`…github.io/timelog/#setup=…`）を、**Mac と iPhone でそれぞれ 1 回** 開く
+4. iPhone は Safari で開き、共有ボタン →「ホーム画面に追加」
 
 設定用リンクには合言葉が入っているので、人に送らないでください。
 リンクを使わずに、画面の「接続の設定」にウェブアプリの URL と合言葉を貼り付けても同じです。
