@@ -346,7 +346,7 @@ function guessIcon(c){
 function iconOf(c){ return c && c.icon && ICONS[c.icon] ? c.icon : guessIcon(c); }
 
 function render(){
-  if(Paint.on){ Paint.pendingRender=true; return; }   // なぞっている途中は描き直さない
+  if(Paint.on || Drag.on){ Paint.pendingRender=true; return; }   // なぞっている・並べ替えている途中は描き直さない
   const app=document.getElementById("app");
   const inp=document.getElementById("nameInput");
   const keep = inp ? {v:inp.value, f:document.activeElement===inp, s:inp.selectionStart, e:inp.selectionEnd} : null;
@@ -470,10 +470,76 @@ function renderHome(){
   h+='<div class="tiles home-tiles">'+activeCats().map(c=>
     tileHTML(c, c.name, 'data-go-cat="'+esc(c.id)+'"', cur && cur.e.cat===c.id)
   ).join("")+
-    '<button class="tile tile-add" data-action="cats"><span class="tile-ic">＋</span><span class="tile-name">追加・編集</span></button></div>';
+    '<button class="tile tile-add" data-action="cats"><span class="tile-ic">＋</span><span class="tile-name">追加・編集</span></button></div>'+
+    '<p class="sub-note tiles-hint">タイルを長押しして動かすと、並べ替えられます</p>';
   return h;
 }
 
+/* ---------- ホームのタイルの並べ替え（長押し、または マウスで引っぱる） ---------- */
+const Drag={on:false, wait:null, tile:null, ghost:null, x0:0, y0:0, dx:0, dy:0, id:null, dropAt:0};
+function dragReset(){
+  clearTimeout(Drag.wait); Drag.wait=null;
+  if(Drag.ghost) Drag.ghost.remove();
+  if(Drag.tile) Drag.tile.classList.remove("drag-src");
+  document.documentElement.classList.remove("tile-dragging");
+  Drag.on=false; Drag.tile=null; Drag.ghost=null; Drag.id=null;
+}
+function dragDown(e){
+  const t=e.target.closest(".home-tiles .tile[data-go-cat]");
+  if(!t || (e.pointerType==="mouse" && e.button!==0) || !canAct()) return;
+  dragReset();
+  Drag.tile=t; Drag.id=e.pointerId; Drag.x0=e.clientX; Drag.y0=e.clientY;
+  // 指は長押し（0.4 秒）で動かせるようになる。マウスは、少し動かしただけで始まる
+  Drag.wait=setTimeout(()=>dragBegin(Drag.x0, Drag.y0), e.pointerType==="mouse" ? 99999 : 400);
+}
+function dragBegin(x, y){
+  const t=Drag.tile; if(!t) return;
+  clearTimeout(Drag.wait); Drag.wait=null;
+  const r=t.getBoundingClientRect();
+  Drag.dx=Drag.x0-r.left; Drag.dy=Drag.y0-r.top;
+  const g=t.cloneNode(true); g.classList.add("tile-ghost"); g.removeAttribute("data-go-cat");
+  g.style.width=r.width+"px"; g.style.height=r.height+"px";
+  document.body.appendChild(g); Drag.ghost=g;
+  t.classList.add("drag-src"); document.documentElement.classList.add("tile-dragging");
+  Drag.on=true;
+  if(navigator.vibrate) navigator.vibrate(12);
+  dragMoveTo(x, y);
+}
+function dragMoveTo(x, y){
+  Drag.ghost.style.transform="translate("+(x-Drag.dx)+"px,"+(y-Drag.dy)+"px) scale(1.06)";
+  const over=document.elementFromPoint(x, y), to=over && over.closest(".home-tiles .tile[data-go-cat]");
+  if(!to || to===Drag.tile) return;
+  const box=to.parentNode, list=[...box.children];
+  // 後ろへ動かすときは相手の後ろ、前へ動かすときは相手の前に入れる
+  if(list.indexOf(to) > list.indexOf(Drag.tile)) box.insertBefore(Drag.tile, to.nextSibling); else box.insertBefore(Drag.tile, to);
+}
+function dragMove(e){
+  if(!Drag.tile || e.pointerId!==Drag.id) return;
+  if(!Drag.on){
+    const far=Math.hypot(e.clientX-Drag.x0, e.clientY-Drag.y0);
+    if(e.pointerType==="mouse"){ if(far>6) dragBegin(e.clientX, e.clientY); }
+    else if(far>10) dragReset();   // 長押しの前に指が動いたら、ふつうのスクロール
+    return;
+  }
+  e.preventDefault();
+  dragMoveTo(e.clientX, e.clientY);
+}
+function dragUp(e){
+  if(!Drag.tile || (e && e.pointerId!==Drag.id)) return;
+  if(!Drag.on){ dragReset(); return; }
+  const order=[...document.querySelectorAll(".home-tiles .tile[data-go-cat]")].map(b=>b.dataset.goCat);
+  dragReset();
+  Drag.dropAt=Date.now();   // 指を離したあとの「押した」は、記録の開始にしない
+  const cats=S.settings.categories, before=cats.map(c=>c.id).join();
+  // 並べ替えたカテゴリだけを、その順で、もとの場所（ホームに出ているものの場所）に入れ直す
+  const slots=[]; cats.forEach((c,i)=>{ if(order.includes(c.id)) slots.push(i); });
+  const byId={}; cats.forEach(c=>{ byId[c.id]=c; });
+  const next=cats.slice(); slots.forEach((pos,i)=>{ next[pos]=byId[order[i]]; });
+  if(next.map(c=>c.id).join()===before){ render(); return; }
+  S.settings.categories=next;
+  commit(new Set());
+  toast("並び順を保存しました");
+}
 /* ---------- 記録（なぞって塗るタイムライン） ---------- */
 const HOUR_PX=56;   // 1 時間の高さ
 function recordRange(){
@@ -1337,6 +1403,7 @@ function toast(msg){
 
 /* ---------- events ---------- */
 document.getElementById("app").addEventListener("click",e=>{
+  if(Date.now()-Drag.dropAt<500){ e.preventDefault(); return; }   // 並べ替えた直後は押したことにしない
   if(UI.paint && e.target.closest(".tl-track")) return;   // 塗る状態のときは、タイムラインを押しても開かない
   const arc=e.target.closest("[data-arc]");
   if(arc){   // 分析のグラフ：1 回目は行動と時刻を出す。円グラフでもう一度押すと「記録を直す」
@@ -1385,6 +1452,13 @@ document.getElementById("app").addEventListener("click",e=>{
 // なぞって塗る（指でもマウスでも同じ Pointer Events で受ける）
 document.getElementById("app").addEventListener("pointerdown",e=>{ if(UI.paint && e.target.closest(".tl-track")) paintStart(e); });
 window.addEventListener("pointermove",paintMove,{passive:false});
+document.getElementById("app").addEventListener("pointerdown",dragDown);
+window.addEventListener("pointermove",dragMove,{passive:false});
+window.addEventListener("pointerup",dragUp);
+window.addEventListener("pointercancel",e=>{ if(Drag.on) dragUp(e); else dragReset(); });
+// 並べ替えている間は、画面がスクロールしないようにする
+window.addEventListener("touchmove",e=>{ if(Drag.on) e.preventDefault(); },{passive:false});
+document.getElementById("app").addEventListener("contextmenu",e=>{ if(e.target.closest(".home-tiles .tile")) e.preventDefault(); });
 window.addEventListener("pointerup",paintEnd);
 window.addEventListener("pointercancel",()=>{ if(!Paint.on) return; Paint.on=false; cancelAnimationFrame(Paint.raf); const el=document.getElementById("tlPaint"); if(el) el.hidden=true; if(Paint.pendingRender){ Paint.pendingRender=false; render(); } });
 document.getElementById("app").addEventListener("keydown",e=>{

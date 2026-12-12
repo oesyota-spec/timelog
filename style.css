@@ -523,3 +523,12 @@ html.on-log .toast{bottom:calc(200px + env(safe-area-inset-bottom,0px))}
   background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .tl-fill span{position:absolute;top:4px;left:8px;font-size:12.5px;font-weight:700;background:var(--surface);padding:1px 7px;border-radius:6px}
 .paintbar-head.fill{color:var(--accent);font-weight:700}
+
+/* ===== ホームのタイルの並べ替え ===== */
+.home-tiles .tile{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.tiles-hint{text-align:center;margin:10px 0 0;font-size:12px}
+.tile.drag-src{opacity:.25;border-style:dashed}
+.tile-ghost{position:fixed;left:0;top:0;z-index:60;pointer-events:none;margin:0;
+  box-shadow:0 10px 28px rgba(10,16,26,.28);transition:none}
+html.tile-dragging,html.tile-dragging *{cursor:grabbing !important}
+html.tile-dragging .home-tiles .tile:not(.drag-src){transition:transform .12s}
