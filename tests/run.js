@@ -41,10 +41,15 @@ test("「戻る」で直前の行動に戻る", () => {
   const r = get({action:"voice", token, text:"戻る", format:"text"});
   assert.match(r, /AI調査.*戻りました/);
 });
-test("「ながらで音楽」はながら行動になる", () => {
-  get({action:"voice", token, text:"ながらで音楽", format:"text"});
-  const st = get({action:"status", token}).status;
-  assert.equal(st.main.name, "AI調査"); assert.ok(st.side, "ながら行動がある");
+test("ながら行動は作らない（「ながら」も普通の言葉として扱う）", () => {
+  const before = get({action:"all", token}).entries.length;
+  const r = get({action:"voice", token, text:"ながらで音楽", format:"text"});
+  assert.doesNotMatch(r, /ながら行動として/);
+  const all = get({action:"all", token}).entries;
+  assert.equal(all.length, before+1); assert.ok(all.every(e => !e.side), "side の付いた記録がない");
+  assert.equal(all.filter(e => e.end==null).length, 1, "記録中は1つだけ");
+  get({action:"voice", token, text:"戻る", format:"text"});   // 次のテストのため AI調査 に戻す
+  assert.equal(get({action:"status", token}).status.main.name, "AI調査");
 });
 test("知らない言葉は未分類カテゴリで始まる", () => {
   const r = get({action:"voice", token, text:"ストレッチ", format:"text"});
@@ -75,6 +80,22 @@ test("2台で同時に始めても、記録中は1つに整う", () => {
   const open = get({action:"all", token}).entries.filter(e => e.end==null && !e.side);
   assert.equal(open.length, 1); assert.equal(open[0].id, "x2");
 });
+test("カテゴリのアイコンが保存される（知らないアイコン名は捨てる）", () => {
+  const s = get({action:"all", token}).settings;
+  s.categories.find(c => c.id==="dx").icon = "pc";
+  s.categories.find(c => c.id==="tb").icon = "smoke";
+  s.categories.find(c => c.id==="meal").icon = "<script>";
+  post({token, action:"sync", upserts:[], deletes:[], settings:s});
+  const cats = get({action:"all", token}).settings.categories;
+  assert.equal(cats.find(c => c.id==="dx").icon, "pc");
+  assert.equal(cats.find(c => c.id==="tb").icon, "smoke");
+  assert.ok(!("icon" in cats.find(c => c.id==="meal")));
+});
+test("バックアップの読み込みでもアイコンが残る", () => {
+  const all = get({action:"all", token});
+  const r = post({token, action:"import", data:{settings:all.settings, entries:all.entries}});
+  assert.equal(r.settings.categories.find(c => c.id==="tb").icon, "smoke");
+});
 test("カテゴリ名を変えるとシートの表示も変わる", () => {
   const s = get({action:"all", token}).settings;
   s.categories.find(c => c.id==="dx").name = "DX部門";
@@ -100,5 +121,50 @@ test("DEPLOYMENT_ID に URL をまるごと入れても ID を取り出す", () 
   g.logs.length=0; C.showSetupLink();
   assert.equal(setupPayload().api, "https://script.google.com/macros/s/AKfycbTESTdeploymentID_123-abc/exec");
 });
+
+console.log("\nなぞって塗る（paintRange）");
+{
+  const D0 = C.dayStart("2026-12-01"), M = 60000;
+  const at = h => D0 + h*60*M;
+  const setup = list => { C.setEntries(list); };
+  const view = () => C.allEntries().map(e => e.name+":"+(e.start-D0)/M+"-"+(e.end==null? "now" : (e.end-D0)/M)+(e.side?":side":""));
+  test("真ん中を塗ると前後の 2 つに分かれる", () => {
+    setup([{id:"p1",cat:"dx",name:"A",start:at(1),end:at(4)}]);
+    C.paintRange("tb","たばこ",at(2),at(3));
+    assert.deepEqual(view(), ["A:60-120","たばこ:120-180","A:180-240"]);
+    const ids = C.allEntries().filter(e => e.name==="A").map(e => e.id);
+    assert.equal(ids[0], "p1"); assert.notEqual(ids[1], "p1");
+  });
+  test("はみ出している記録は短くなる（前も後ろも）", () => {
+    setup([{id:"p1",cat:"dx",name:"A",start:at(1),end:at(3)},{id:"p2",cat:"dx",name:"B",start:at(3),end:at(5)}]);
+    C.paintRange("tb","たばこ",at(2),at(4));
+    assert.deepEqual(view(), ["A:60-120","たばこ:120-240","B:240-300"]);
+    assert.equal(C.allEntries().find(e => e.name==="B").id, "p2");
+  });
+  test("すっぽり入る記録は全部置き換わる", () => {
+    setup([{id:"p1",cat:"dx",name:"A",start:at(2),end:at(3)},{id:"p2",cat:"dx",name:"B",start:at(3),end:at(4)}]);
+    const ent = C.paintRange("tb","",at(1),at(5));
+    assert.deepEqual(view(), ["たばこ:60-300"]);
+    assert.equal(ent.name, "たばこ", "名前が空ならカテゴリ名");
+  });
+  test("記録中の途中を塗ると、後ろの続きは記録中のまま残る", () => {
+    setup([{id:"r1",cat:"dx",name:"A",start:at(1),end:null}]);
+    C.paintRange("tb","たばこ",at(2),at(3));
+    assert.deepEqual(view(), ["A:60-120","たばこ:120-180","A:180-now"]);
+    assert.equal(C.allEntries().filter(e => e.end==null).length, 1);
+  });
+  test("記録中の始まりを含めて塗ると、記録中は塗った後ろから続く", () => {
+    setup([{id:"r1",cat:"dx",name:"A",start:at(2),end:null}]);
+    C.paintRange("tb","たばこ",at(1),at(3));
+    assert.deepEqual(view(), ["たばこ:60-180","A:180-now"]);
+    assert.equal(C.allEntries().find(e => e.name==="A").id, "r1");
+  });
+  test("ながら行動には触らない・範囲が逆なら何もしない", () => {
+    setup([{id:"s1",cat:"fun",name:"音楽",start:at(1),end:at(5),side:true}]);
+    C.paintRange("tb","たばこ",at(2),at(3));
+    assert.deepEqual(view(), ["音楽:60-300:side","たばこ:120-180"]);
+    assert.equal(C.paintRange("tb","たばこ",at(3),at(2)), null);
+  });
+}
 
 console.log("\n"+pass+" 件 OK"+(process.exitCode? "（失敗あり）" : ""));

@@ -8,13 +8,13 @@ const IDEAL = {dx:7, ca:1.5, om:1.5};
 const WD = ["日","月","火","水","木","金","土"];
 
 Object.assign(S, { mode:"loading", loaded:false, slow:false, dbError:false });
-const UI = { tab:"log", selCat:null, range:"day", dayOffset:0, pinEdit:false };
+const UI = { tab:"home", selCat:null, range:"day", anOffset:0, anSel:null, fill:null, shift:null, logOffset:0, paint:null, scrollToNow:false };
 
 /* ---------- helpers ---------- */
 function dayLabel(key){ const d=new Date(dayStart(key)); return (d.getMonth()+1)+"月"+d.getDate()+"日（"+WD[d.getDay()]+"）"; }
 function fmtDur(ms){ if(ms<MIN) return Math.max(0,Math.round(ms/1000))+"秒"; const m=Math.max(0,Math.round(ms/MIN)); const h=Math.floor(m/60), r=m%60; return h ? h+"時間"+(r? r+"分":"") : r+"分"; }
 function fmtShort(ms){ const m=Math.max(0,Math.round(ms/MIN)); return Math.floor(m/60)+":"+pad(m%60); }
-function fmtClock(ms){ const s=Math.max(0,Math.floor(ms/1000)); return Math.floor(s/3600)+":"+pad(Math.floor(s%3600/60))+":"+pad(s%60); }
+function fmtClock(ms){ const s=Math.max(0,Math.floor(ms/1000)); return pad(Math.floor(s/3600))+":"+pad(Math.floor(s%3600/60))+":"+pad(s%60); }
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function toMin(v){ const [h,m]=v.split(":").map(Number); return h*60+m; }
 function floorHour(ts){ const d=new Date(ts); d.setMinutes(0,0,0); return d.getTime(); }
@@ -55,17 +55,6 @@ function frequentNames(n, exclude){
   return Object.values(map)
     .filter(r=>!(exclude && r.cat===exclude.cat && r.name===exclude.name))
     .sort((a,b)=>(b.count-a.count)||(b.last-a.last)).slice(0,n);
-}
-function togglePin(cat,name){
-  if(!canAct()) return;
-  const pins=(S.settings.pins||[]).slice();
-  const i=pins.findIndex(p=>p.cat===cat && p.name===name);
-  if(i>=0) pins.splice(i,1); else pins.push({cat,name});
-  S.settings={categories:S.settings.categories, pins};
-  if(!pins.length) UI.pinEdit=false;
-  Store.saveSettings();
-  render();
-  toast(i>=0 ? "ピン留めを外しました" : "「"+name+"」をピン留めしました");
 }
 /* ---------- 保存（GAS とのやり取り） ----------
  * 画面の中では S をそのまま書き換え、commit() を呼ぶと
@@ -244,22 +233,16 @@ function startAct(catId, name, opts){
   UI.miniOther=false;
   const now=Date.now(), touched=new Set();
   const cur=current(), sd=currentSide();
-  const side=!!(opts && opts.side) && !!cur;
-  UI.sideMode=false;
-  if(side){
-    if(sd){ sd.e.end=now; touched.add(sd.key); }
-  }else{
-    if(cur){ cur.e.end=now; touched.add(cur.key); }
-    if(sd){ sd.e.end=now; touched.add(sd.key); }
-  }
+  if(cur){ cur.e.end=now; touched.add(cur.key); }
+  if(sd){ sd.e.end=now; touched.add(sd.key); }   // 以前の「ながら行動」が残っていたら一緒に終える
   const k=dayKey(now);
   if(!S.days[k]) S.days[k]={entries:[]};
   const ent={id:newId(), cat:catId, name:(name||"").trim()||catOf(catId).name, start:now, end:null};
-  if(side) ent.side=true;
   S.days[k].entries.push(ent);
   touched.add(k);
   UI.selCat=null;
   const inp=document.getElementById("nameInput"); if(inp) inp.value="";
+  if(!isCompact()) showShift(ent.id, cur ? cur.e.id : null);
   commit(touched);
   window.scrollTo({top:0,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
 }
@@ -269,37 +252,101 @@ function stopAct(){
   const touched=new Set();
   if(cur){ cur.e.end=Math.max(Date.now(), cur.e.start+1000); touched.add(cur.key); }
   if(sd){ sd.e.end=Math.max(Date.now(), sd.e.start+1000); touched.add(sd.key); }
+  UI.shift=null;
   commit(touched);
   toast("記録を止めました");
 }
-function stopSide(){
-  if(!canAct()) return;
-  const sd=currentSide(); if(!sd) return;
-  sd.e.end=Math.max(Date.now(), sd.e.start+1000);
-  commit(new Set([sd.key]));
-  toast("ながら行動「"+sd.e.name+"」を終えました");
+
+/* ---------- 切り替え直後の「◯分前から」 ---------- */
+let shiftTimer=null;
+function showShift(id, prevId){
+  UI.shift={id, prevId, fresh:true};
+  clearTimeout(shiftTimer);
+  shiftTimer=setTimeout(()=>{ UI.shift=null; const el=document.getElementById("shiftBar"); if(el) el.remove(); },7000);
 }
-function sideNowHTML(mini){
-  const sd=currentSide(); if(!sd) return "";
-  const c=catOf(sd.e.cat), now=Date.now();
-  return '<div class="side-now'+(mini?" mini":"")+'" style="--s:'+esc(c.color)+'"><span class="side-tag">ながら</span><b title="'+esc(sd.e.name)+'">'+esc(sd.e.name)+'</b>'+
-    '<span class="num" data-live-clock="'+sd.e.start+'">'+fmtClock(now-sd.e.start)+'</span>'+
-    '<button class="btn ghost" data-action="stop-side">終える</button></div>';
+function shiftBarHTML(){
+  if(!UI.shift || !findEntry(UI.shift.id)) return "";
+  const fresh=UI.shift.fresh; UI.shift.fresh=false;
+  return '<div class="shift'+(fresh?" in":"")+'" id="shiftBar" role="group" aria-label="開始時刻を前にずらす"><span>じつは…</span>'+
+    [5,15,30].map(m=>'<button data-shift="'+m+'">'+m+'分前から</button>').join("")+'</div>';
 }
-function sideModeHTML(cur, mini){
-  if(!cur) return "";
-  if(mini) return '<button class="btn side-toggle" data-action="side-mode" aria-pressed="'+!!UI.sideMode+'">'+(UI.sideMode?"ながらで重ねる：オン":"ながらで重ねる")+'</button>';
-  return '<div class="seg mode-seg" role="group" aria-label="始め方"><button data-action="side-off" aria-pressed="'+!UI.sideMode+'">切り替える</button><button data-action="side-on" aria-pressed="'+!!UI.sideMode+'">ながらで重ねる</button></div>'+
-    (UI.sideMode ? '<p class="mode-note">いまの「'+esc(cur.e.name)+'」を続けたまま、次に押した行動を「ながら行動」として記録します。</p>' : '');
+/** いま始めた記録の開始と、直前の記録の終了を m 分前にずらす（直前の記録の開始より前にはずらさない） */
+function shiftStart(m){
+  const sh=UI.shift; UI.shift=null; clearTimeout(shiftTimer);
+  if(!sh || !canAct()){ render(); return; }
+  const f=findEntry(sh.id), p=sh.prevId? findEntry(sh.prevId) : null;
+  if(!f){ render(); return; }
+  const e=f.e;
+  let ns=e.start-m*MIN;
+  if(p && p.e.end===e.start) ns=Math.max(ns, p.e.start+MIN);   // 直前の記録は最低 1 分残す
+  else allEntries().forEach(x=>{ if(x.id!==e.id && x.end!=null && x.end<=e.start && x.end>ns) ns=x.end; });   // 前の記録と重ねない
+  if(ns>=e.start){ toast("これ以上前にはずらせません"); render(); return; }
+  const touched=new Set([f.key]);
+  if(p && p.e.end===e.start){ p.e.end=ns; touched.add(p.key); }
+  const nk=dayKey(ns);
+  if(nk!==f.key){
+    S.days[f.key].entries=S.days[f.key].entries.filter(x=>x.id!==e.id);
+    if(!S.days[nk]) S.days[nk]={entries:[]};
+    S.days[nk].entries.push(e); touched.add(nk);
+  }
+  e.start=ns;
+  commit(touched);
+  toast("「"+e.name+"」を "+hm(ns)+" からにしました");
 }
 function canAct(){ return S.loaded && !S.dbError; }
 
 /* ---------- render ---------- */
-const ICON_GEAR='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>';
+const SVG_OPEN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+const ICON_GEAR=SVG_OPEN+'<circle cx="12" cy="12" r="3"/><path d="M10.3 3h3.4l.5 2.4 1.7.9 2.3-.9 1.7 2.9-1.8 1.6v2.2l1.8 1.6-1.7 2.9-2.3-.9-1.7.9-.5 2.4h-3.4l-.5-2.4-1.7-.9-2.3.9-1.7-2.9 1.8-1.6v-2.2L3.9 8.3l1.7-2.9 2.3.9 1.7-.9z"/></svg>';
 const ICON_L='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
 const ICON_R='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+const ICON_TAB_HOME=SVG_OPEN+'<path d="M3 11l9-7 9 7"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-5h4v5"/></svg>';
+const ICON_TAB_LOG=SVG_OPEN+'<path d="M8 6h12M8 12h12M8 18h7"/><circle cx="4" cy="6" r=".6" fill="currentColor"/><circle cx="4" cy="12" r=".6" fill="currentColor"/><circle cx="4" cy="18" r=".6" fill="currentColor"/></svg>';
+const ICON_TAB_AN=SVG_OPEN+'<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>';
+
+/*
+ * カテゴリのアイコン（このアプリ用に描いた線のアイコン。24×24、線の色は currentColor）
+ * 名前は core.js の CAT_ICONS と同じ並び。
+ */
+const ICONS={
+  work:  {label:"仕事",     d:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8.5 7V5.5A1.5 1.5 0 0 1 10 4h4a1.5 1.5 0 0 1 1.5 1.5V7"/><path d="M3 12.5h18"/><path d="M11 12.5v1.5h2v-1.5"/>'},
+  pc:    {label:"パソコン", d:'<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/><path d="M10 19l.5-1.5h3L14 19"/>'},
+  book:  {label:"本",       d:'<path d="M12 6.5C10.4 5.1 8 4.5 3.5 4.5v14c4.5 0 6.9.6 8.5 2 1.6-1.4 4-2 8.5-2v-14c-4.5 0-6.9.6-8.5 2z"/><path d="M12 6.5v14"/>'},
+  meal:  {label:"食事",     d:'<path d="M5 3v5a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M18.5 21V3c-2.2 1.4-3.5 4-3.5 7.5V14h3.5"/>'},
+  coffee:{label:"コーヒー", d:'<path d="M4 9.5h12.5v4.5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M16.5 11h1.3a2.5 2.5 0 0 1 0 5h-1.8"/><path d="M8 3.5c-.6.9.6 1.8 0 3M12 3.5c-.6.9.6 1.8 0 3"/>'},
+  home:  {label:"家",       d:'<path d="M3 11l9-7 9 7"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-5h4v5"/>'},
+  move:  {label:"移動",     d:'<rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 10h14"/><path d="M8.5 13.5h.01M15.5 13.5h.01"/><path d="M8 21l2-4M16 21l-2-4"/>'},
+  sleep: {label:"睡眠",     d:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/><path d="M15 4h3.5L15 8h3.5"/>'},
+  sport: {label:"運動",     d:'<path d="M6.5 7.5v9M17.5 7.5v9M3.5 10v4M20.5 10v4M6.5 12h11"/>'},
+  shop:  {label:"買い物",   d:'<path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 10.5V6.5a3 3 0 0 1 6 0v4"/>'},
+  study: {label:"勉強",     d:'<path d="M2.5 9L12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11v4.8c0 1.4 2.5 3.2 5.5 3.2s5.5-1.8 5.5-3.2V11"/><path d="M21.5 9v5.5"/>'},
+  people:{label:"人",       d:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M15.5 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>'},
+  bath:  {label:"お風呂",   d:'<path d="M3 12h18v1.5a5.5 5.5 0 0 1-5.5 5.5h-7A5.5 5.5 0 0 1 3 13.5z"/><path d="M6 12V6a2 2 0 0 1 3.7-1"/><path d="M7 19l-1 2M17 19l1 2"/>'},
+  smoke: {label:"たばこ",   d:'<rect x="2.5" y="14" width="15.5" height="4" rx="1"/><path d="M13.5 14v4M21 14v4"/><path d="M17.5 3c-1 1.3 1 2.4 0 3.8s1 2.4 0 3.7"/>'},
+  toilet:{label:"トイレ",   d:'<rect x="6" y="3" width="5" height="8" rx="1"/><path d="M4 11h16v.5a6.5 6.5 0 0 1-6.5 6.5h-3A6.5 6.5 0 0 1 4 11.5z"/><path d="M9 18l-.5 3h7L15 18"/>'},
+  game:  {label:"ゲーム",   d:'<rect x="2.5" y="7" width="19" height="11" rx="5.5"/><path d="M7.5 10.5v4M5.5 12.5h4"/><path d="M15.5 11.5h.01M18 13.5h.01"/>'},
+  music: {label:"音楽",     d:'<path d="M9 18V5.5l11-2V16"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>'},
+  phone: {label:"電話",     d:'<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18h2"/>'},
+  money: {label:"お金",     d:'<circle cx="12" cy="12" r="9"/><path d="M8.8 7.5L12 12l3.2-4.5M12 12v5M9.2 12.8h5.6M9.2 15.3h5.6"/>'},
+  other: {label:"その他",   d:'<circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>'}
+};
+function iconSVG(key){ return SVG_OPEN.replace('<svg ','<svg class="ic" ')+(ICONS[key]||ICONS.other).d+'</svg>'; }
+/** アイコンが選ばれていないカテゴリには、id と名前から近いアイコンを当てる */
+function guessIcon(c){
+  const byId={dx:"pc",ca:"people",om:"book",side:"money",study:"study",meal:"meal",home:"home",move:"move",fun:"game",other:"other",unsorted:"other"};
+  const n=String(c && c.name || "");
+  const rules=[[/たばこ|タバコ|煙草/,"smoke"],[/睡眠|寝|仮眠/,"sleep"],[/トイレ/,"toilet"],[/風呂|シャワー/,"bath"],[/コーヒー|カフェ|休憩/,"coffee"],
+    [/食|ご飯|ごはん|ランチ/,"meal"],[/移動|通勤|電車|車/,"move"],[/運動|筋トレ|ジム|散歩|ラン|ヨガ/,"sport"],[/買い物|買物|ショッピング/,"shop"],
+    [/学習|勉強|資格|講座/,"study"],[/読書|本|記事|メディア|執筆/,"book"],[/ゲーム|趣味|娯楽/,"game"],[/音楽|ピアノ|ギター/,"music"],
+    [/電話|連絡|メール/,"phone"],[/副業|バイト|配達|お金|家計|経理/,"money"],[/面談|1on1|採用|人|打ち合わせ|会議|MTG|ミーティング/i,"people"],[/開発|パソコン|PC|DX|IT/i,"pc"],
+    [/家事|掃除|洗濯|料理|家/,"home"],[/仕事|業務/,"work"]];
+  for(const [re,k] of rules) if(re.test(n)) return k;   // 名前の手がかりを先に見る（id は名前を変えても残るため）
+  return (c && byId[c.id]) || "other";
+}
+function iconOf(c){ return c && c.icon && ICONS[c.icon] ? c.icon : guessIcon(c); }
 
 function render(){
+  if(Paint.on){ Paint.pendingRender=true; return; }   // なぞっている途中は描き直さない
   const app=document.getElementById("app");
   const inp=document.getElementById("nameInput");
   const keep = inp ? {v:inp.value, f:document.activeElement===inp, s:inp.selectionStart, e:inp.selectionEnd} : null;
@@ -307,6 +354,8 @@ function render(){
   const ready = S.mode==="cloud" && S.loaded && !S.dbError;
   const mini = S.mode!=="setup" && isCompact();
   document.documentElement.classList.toggle("is-mini", mini);
+  document.documentElement.classList.toggle("has-tabs", !mini && ready);
+  document.documentElement.classList.toggle("on-log", !mini && ready && UI.tab==="log");
   if(mini){
     app.innerHTML = renderMini(ready);
     restoreInput(keep);
@@ -314,37 +363,33 @@ function render(){
     return;
   }
   if(S.mode==="setup"){
-    body = renderSetup();
+    body = '<div class="page-head"><h1>タイムログ</h1></div>'+renderSetup();
   }else if(S.mode==="loading" || (S.mode==="cloud" && !S.loaded)){
     body = '<div class="loading">'+(S.slow ? "記録を読み込めていません。通信状況を確かめてください。つながると自動で表示されます。" : "読み込んでいます…")+'</div>';
   }else if(S.dbError){
     body = '<div class="loading">記録の保存先に接続できなくなりました。ページを開き直してください。</div>';
   }else{
-    body = UI.tab==="log" ? renderLog() : renderAnalysis();
+    body = UI.tab==="log" ? renderRecord()
+         : UI.tab==="an" ? '<div class="page-head"><h1>分析</h1></div>'+renderAnalysis()
+         : UI.tab==="set" ? renderSettings()
+         : renderHome();
   }
-  app.innerHTML =
-    '<header class="top"><div class="top-in">'+
-      '<span class="brand">タイムログ</span>'+
-      '<div class="seg" role="group" aria-label="表示の切り替え">'+
-        '<button data-tab="log" aria-pressed="'+(UI.tab==="log")+'">記録</button>'+
-        '<button data-tab="an" aria-pressed="'+(UI.tab==="an")+'">分析</button>'+
-      '</div>'+
-      (finePointer() && S.mode!=="setup" ? '<button class="icon-btn" data-action="compact-on" aria-label="小さく表示" title="小さく表示">'+ICON_SHRINK+'</button>' : '')+
-      '<button class="icon-btn" data-action="cats" aria-label="カテゴリを編集" title="カテゴリを編集">'+ICON_GEAR+'</button>'+
-    '</div></header>'+
-    '<main>'+body+footer()+'</main>';
+  app.innerHTML = '<main>'+body+footer()+'</main>'+(ready ? shiftBarHTML()+undoBarHTML()+(UI.tab==="log" ? paintBarHTML() : '')+tabBar() : '');
   restoreInput(keep);
+  if(UI.scrollToFill){ UI.scrollToFill=false; UI.scrollToNow=false; const f=document.getElementById("tlFill"); if(f) f.scrollIntoView({block:"center"}); }
+  if(UI.scrollToNow){ UI.scrollToNow=false; const n=document.getElementById("tlNow"); if(n) n.scrollIntoView({block:"center"}); else window.scrollTo(0,0); }
   setTimeout(maybeHashVoice,0);
+}
+function tabBar(){
+  const t=(id,label,icon)=>'<button data-tab="'+id+'"'+(UI.tab===id?' aria-current="page"':'')+'>'+icon+'<span>'+label+'</span></button>';
+  return '<nav class="tabbar" aria-label="画面の切り替え"><div class="tabbar-in">'+
+    t("home","ホーム",ICON_TAB_HOME)+t("log","記録",ICON_TAB_LOG)+t("an","分析",ICON_TAB_AN)+'</div></nav>';
 }
 function restoreInput(keep){
   if(!keep) return;
   const n=document.getElementById("nameInput");
   if(n){ n.value=keep.v; if(keep.f){ n.focus(); try{ n.setSelectionRange(keep.s,keep.e); }catch(e){} } }
 }
-const ICON_PEN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';
-const ICON_PLAY='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
-const ICON_STAR='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
-const ICON_STAR_ON='<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
 const ICON_MIC='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 const ICON_BACK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>';
 const ICON_SHRINK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>';
@@ -364,7 +409,7 @@ function renderMini(ready){
   if(cur){
     const c=catOf(cur.e.cat);
     h+='<div class="mini-now" style="--c:'+esc(c.color)+'"><div class="mini-name"><span class="rec"></span><span title="'+esc(cur.e.name)+'">'+esc(cur.e.name)+'</span></div>'+
-      '<div class="mini-clock num" data-live-clock="'+cur.e.start+'">'+fmtClock(now-cur.e.start)+'</div>'+sideNowHTML(true)+'</div>';
+      '<div class="mini-clock num" data-live-clock="'+cur.e.start+'">'+fmtClock(now-cur.e.start)+'</div>'+'</div>';
   }else{
     h+='<div class="mini-now idle">いまは何も記録していません。下から選ぶと始まります。</div>';
   }
@@ -372,9 +417,7 @@ function renderMini(ready){
   if(back || cur){
     h+='<div class="mini-row">'+backHTML(back)+(cur?'<button class="btn" data-edit="'+esc(cur.e.id)+'">直す</button><button class="btn" data-action="stop">止める</button>':'')+'</div>';
   }
-  h+=sideModeHTML(cur,true);
-  const pinsM=validPins().filter(p=>!(cur && p.cat===cur.e.cat && p.name===cur.e.name));
-  const quick=pinsM.length ? pinsM : frequentNames(8, cur&&cur.e);
+  const quick=activeCats().filter(c=>!(cur && cur.e.cat===c.id)).map(c=>({cat:c.id, name:c.name}));
   if(quick.length){
     h+='<div class="mini-quick">'+quick.map(q=>{ const c=catOf(q.cat);
       return '<button class="chip" style="--c:'+esc(c.color)+'" data-start-cat="'+esc(q.cat)+'" data-start-name="'+esc(q.name)+'" title="'+esc(q.name+"（"+c.name+"）")+'"><i class="dot"></i><span>'+esc(q.name)+'</span></button>'; }).join("")+'</div>';
@@ -395,256 +438,487 @@ function footer(){
   if(S.mode!=="cloud") return "";
   const sync = Store.error ? '<span class="sync-state off">'+(Store.unsent().empty ? '保存先とつながっていません' : '未送信の変更があります')+'（'+esc(Store.error)+'）</span>' :
                (!Store.unsent().empty ? '<span class="sync-state">送信中…</span>' : '<span class="sync-state">保存済み</span>');
-  return '<div class="foot">'+sync+
-    '<div class="foot-links"><button class="link" data-action="shortcuts">ショートカット用のURL</button>'+
-    '<button class="link" data-action="backup">バックアップ</button>'+
-    '<button class="link" data-action="setup">接続の設定</button></div>'+
-    '<p>記録はあなたの Google スプレッドシートに保存されます。</p></div>';
+  return '<div class="foot">'+sync+'</div>';
 }
 
-function renderLog(){
+/* ---------- ホーム ---------- */
+function tileHTML(c, label, attrs, on, extra){
+  return '<button class="tile'+(on?" on":"")+'" style="--c:'+esc(c.color)+'" '+attrs+(on?' aria-current="true"':'')+' title="'+esc(label+"（"+c.name+"）")+'">'+
+    '<span class="tile-ic">'+iconSVG(iconOf(c))+'</span><span class="tile-name">'+esc(label)+'</span>'+(extra||"")+'</button>';
+}
+function renderHome(){
   const cur=current(), now=Date.now();
-  let h="";
+  let h='<div class="home-head"><h1 class="date">'+esc(dayLabel(todayKey()))+'</h1>'+
+    '<button class="icon-btn" data-action="settings" aria-label="設定" title="設定">'+ICON_GEAR+'</button></div>';
+
+  // NOW カード
   if(cur){
-    const c=catOf(cur.e.cat);
-    h+='<section class="now" style="--c:'+esc(c.color)+'" aria-live="polite">'+
-      '<div class="now-label"><span class="rec"></span>記録中</div>'+
-      '<div class="now-name">'+esc(cur.e.name)+'</div>'+
-      '<div class="now-cat">'+esc(c.name)+'</div>'+
-      '<div class="now-clock num" data-live-clock="'+cur.e.start+'">'+fmtClock(now-cur.e.start)+'</div>'+
-      '<div class="now-foot"><span class="num">'+hm(cur.e.start)+' から</span>'+
-      '<span class="row"><button class="btn ghost" data-edit="'+esc(cur.e.id)+'">直す</button><button class="btn" data-action="stop">記録を止める</button></span></div>'+
-      sideNowHTML(false)+
-      backHTML(backTarget(cur))+
+    const c=catOf(cur.e.cat), back=backTarget(cur);
+    h+='<section class="nowc" style="--c:'+esc(c.color)+'" aria-live="polite">'+
+      '<div class="nowc-label">NOW</div>'+
+      '<div class="nowc-name">'+iconSVG(iconOf(c))+'<span>'+esc(cur.e.name)+'</span></div>'+
+      '<div class="nowc-clock num" data-live-clock="'+cur.e.start+'">'+fmtClock(now-cur.e.start)+'</div>'+
+      '<div class="nowc-foot"><span class="num">'+hm(cur.e.start)+' から</span><span class="nowc-btns">'+
+        (back ? '<button class="sbtn back-btn" data-start-cat="'+esc(back.cat)+'" data-start-name="'+esc(back.name)+'" title="'+esc(back.name+"に戻る")+'">'+ICON_BACK+'<span>戻る：'+esc(back.name)+'</span></button>' : '')+
+        '<button class="sbtn" data-edit="'+esc(cur.e.id)+'">直す</button><button class="sbtn" data-action="stop">止める</button></span></div>'+
     '</section>';
   }else{
-    h+='<section class="now idle"><p class="idle-msg" style="margin:0">いまは何も記録していません</p></section>';
+    h+='<section class="nowc idle"><div class="nowc-label">NOW</div><div class="nowc-idle">記録していません</div></section>';
   }
 
-  // next action
-  h+='<div style="margin-top:16px"><button class="link" data-action="add" data-day="'+todayKey()+'">＋ 記録し忘れた行動を追加する</button></div>';
-  h+='<section class="section" style="margin-top:14px"><h2 class="h2">次の行動</h2>';
-  h+=sideModeHTML(cur,false);
-  const pins=validPins();
-  if(pins.length){
-    h+='<div class="pin-head"><span>ピン留めした行動</span><span class="row" style="gap:16px"><button class="link" data-action="pin-add">＋ 追加</button><button class="link" data-action="pin-edit">'+(UI.pinEdit?"完了":"ピン留めを外す")+'</button></span></div>'+
-      '<div class="chips" style="margin-bottom:14px">'+pins.map(p=>{
-      const c=catOf(p.cat), isCur=cur && cur.e.cat===p.cat && cur.e.name===p.name;
-      if(UI.pinEdit) return '<button class="chip pin-x" style="--c:'+esc(c.color)+'" data-unpin-cat="'+esc(p.cat)+'" data-unpin-name="'+esc(p.name)+'" aria-label="'+esc(p.name+"のピン留めを外す")+'"><i class="dot"></i><span>'+esc(p.name)+'</span><b aria-hidden="true">×</b></button>';
-      return '<button class="chip" style="--c:'+esc(c.color)+'" data-start-cat="'+esc(p.cat)+'" data-start-name="'+esc(p.name)+'" title="'+esc(c.name)+'"'+(isCur?' disabled':'')+'><i class="dot"></i><span>'+esc(p.name)+(isCur?'（記録中）':'')+'</span></button>';
+  // カテゴリのタイル（押すと、カテゴリ名ですぐ記録が始まる）
+  h+='<div class="tiles home-tiles">'+activeCats().map(c=>
+    tileHTML(c, c.name, 'data-go-cat="'+esc(c.id)+'"', cur && cur.e.cat===c.id)
+  ).join("")+
+    '<button class="tile tile-add" data-action="cats"><span class="tile-ic">＋</span><span class="tile-name">追加・編集</span></button></div>';
+  return h;
+}
+
+/* ---------- 記録（なぞって塗るタイムライン） ---------- */
+const HOUR_PX=56;   // 1 時間の高さ
+function recordRange(){
+  const key=addDays(todayKey(),-UI.logOffset), a=dayStart(key), now=Date.now();
+  const isToday=UI.logOffset===0;
+  // 今日は「0時〜今の時刻の 1 時間先」、前の日は 0〜24 時
+  const hours=isToday ? Math.min(24, Math.max(1, Math.ceil((now-a)/H)+1)) : 24;
+  return {key, a, b:a+hours*H, hours, isToday, limit:Math.min(now, a+24*H)};
+}
+function renderRecord(){
+  const R=recordRange(), now=Date.now();
+  const main=clip(R.a, R.a+24*H), side=clip(R.a, R.a+24*H, "side");
+  const total=main.reduce((s,i)=>s+(i.t-i.s),0);
+  const y=t=>((t-R.a)/H*HOUR_PX).toFixed(1);
+
+  let h='<section class="sum-card">'+
+    '<button class="icon-btn" data-action="log-prev" aria-label="前の日">'+ICON_L+'</button>'+
+    '<div class="sum-main"><span class="sum-label">'+(R.isToday?"今日のサマリー":"この日のサマリー")+'</span>'+
+      '<b class="sum-date">'+esc(dayLabel(R.key))+'</b></div>'+
+    '<div class="sum-total"><span class="sum-label">合計</span><b class="num">'+esc(fmtDur(total))+'</b></div>'+
+    '<button class="icon-btn" data-action="log-next" aria-label="次の日"'+(R.isToday?" disabled":"")+'>'+ICON_R+'</button>'+
+  '</section>';
+  h+='<div class="tl-tools"><button class="pill-btn" data-action="add" data-day="'+R.key+'">＋ 追加</button></div>';
+
+  // タイムライン
+  h+='<div class="tl'+(UI.paint?" painting":"")+'" style="height:'+(R.hours*HOUR_PX)+'px" data-a="'+R.a+'" data-limit="'+R.limit+'">';
+  for(let i=0;i<=R.hours;i++) h+='<div class="tl-hour num" style="top:'+(i*HOUR_PX)+'px"><span>'+i+':00</span></div>';
+  h+='<div class="tl-track" id="tlTrack">';
+  if(R.limit<R.b) h+='<div class="tl-future" style="top:'+y(R.limit)+'px"></div>';
+  // 空き時間の「＋」（10 分以上空いているところ）
+  let cursor=R.a;
+  const gaps=[];
+  main.forEach(i=>{ if(i.s-cursor>=10*MIN) gaps.push([cursor,i.s]); cursor=Math.max(cursor,i.t); });
+  if(R.limit-cursor>=10*MIN) gaps.push([cursor,R.limit]);
+  gaps.forEach(([s,t])=>{
+    h+='<button class="tl-gap" style="top:'+y(s)+'px;height:'+(y(t)-y(s)).toFixed(1)+'px" data-gap-s="'+s+'" data-gap-e="'+t+'" aria-label="'+esc(hm(s)+"〜"+hm(t)+"の記録を追加")+'"><span>＋</span></button>';
+  });
+  // 記録のブロック
+  main.forEach(i=>{
+    const c=catOf(i.e.cat), hp=(i.t-i.s)/H*HOUR_PX, run=i.e.end==null;
+    const size=hp>=30 ? "" : hp>=16 ? " sm" : " xs";
+    h+='<button class="tl-block'+size+(run?" run":"")+'" style="--c:'+esc(c.color)+';top:'+y(i.s)+'px;height:'+Math.max(hp,3).toFixed(1)+'px" data-edit="'+esc(i.e.id)+'" title="'+esc(hm(i.s)+"–"+(run?"記録中":hm(i.t))+" "+i.e.name)+'">'+
+      (size===" xs" ? '' : iconSVG(iconOf(c))+'<span class="tl-name">'+esc(i.e.name)+'</span><span class="tl-dur num"'+(run?' data-live-dur="'+i.e.start+'"':'')+'>'+(run? fmtShort(i.t-i.s) : fmtDur(i.t-i.s))+'</span>')+
+    '</button>';
+  });
+  // ながら行動（以前の記録）は右側に細い帯
+  side.forEach(i=>{
+    const c=catOf(i.e.cat);
+    h+='<button class="tl-side" style="--c:'+esc(c.color)+';top:'+y(i.s)+'px;height:'+Math.max((i.t-i.s)/H*HOUR_PX,3).toFixed(1)+'px" data-edit="'+esc(i.e.id)+'" title="'+esc("ながら："+i.e.name)+'" aria-label="'+esc("ながら行動 "+i.e.name)+'"></button>';
+  });
+  if(R.isToday) h+='<div class="tl-now" id="tlNow" style="top:'+y(now)+'px"></div>';
+  if(UI.fill && UI.fill.s>=R.a && UI.fill.s<R.a+24*H){
+    const f=UI.fill;
+    h+='<div class="tl-fill" id="tlFill" style="top:'+y(f.s)+'px;height:'+(y(f.e)-y(f.s)).toFixed(1)+'px"><span class="num">'+hm(f.s)+'〜'+hm(f.e)+'</span></div>';
+  }
+  h+='<div class="tl-paint" id="tlPaint" hidden><span class="num"></span></div>';
+  h+='</div></div>';
+  h+='<p class="sub-note tl-hint">下の色を選んで、タイムラインをなぞると記録できます。空き（＋）を押しても追加できます。</p>';
+
+  // カテゴリ別
+  const byCat={};
+  main.forEach(i=>{ byCat[i.e.cat]=(byCat[i.e.cat]||0)+(i.t-i.s); });
+  const rows=Object.entries(byCat).sort((p,q)=>q[1]-p[1]);
+  h+='<section class="section"><h2 class="h2">カテゴリ別</h2>';
+  if(rows.length){
+    const max=rows[0][1];
+    h+='<div class="catsum">'+rows.map(([id,ms])=>{ const c=catOf(id);
+      return '<div class="catsum-row" style="--c:'+esc(c.color)+'"><span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+
+        '<div class="catsum-body"><div class="catsum-top"><b>'+esc(c.name)+'</b><span class="num">'+esc(fmtDur(ms))+'</span></div>'+
+        '<div class="catsum-bar"><i style="width:'+(ms/max*100).toFixed(1)+'%"></i></div></div></div>';
     }).join("")+'</div>';
-  }
-  if(!pins.length) h+='<div class="pin-head"><span>ピン留めした行動（まだありません）</span><button class="link" data-action="pin-add">＋ 追加</button></div>';
-  h+='<div class="cat-divider"></div>';
-  h+='<div class="cats">'+activeCats().map(c=>
-    '<button class="cat" style="--c:'+esc(c.color)+'" data-cat="'+esc(c.id)+'" aria-pressed="'+(UI.selCat===c.id)+'"><i class="dot"></i>'+esc(c.name)+'</button>'
-  ).join("")+'<button class="cat cat-add" data-action="cat-add">＋ カテゴリを追加</button></div>';
-  if(UI.selCat){
-    const c=catOf(UI.selCat);
-    const rc=recentNames(UI.selCat,6);
-    h+='<div class="next" style="--c:'+esc(c.color)+'">'+
-      '<p class="next-title"><i class="dot"></i>'+esc(c.name)+'で何をしますか</p>'+
-      '<div class="row"><input id="nameInput" type="text" enterkeyhint="go" autocomplete="off" placeholder="例：'+esc(placeholderFor(c.id))+'" aria-label="行動の名前">'+
-      '<button class="btn primary" data-action="start" style="white-space:nowrap">開始</button></div>'+
-      (rc.length ? '<p class="sub-note">最近の'+esc(c.name)+'</p><div class="chips">'+rc.map(r=>
-        '<button class="chip" style="--c:'+esc(c.color)+'" data-start-cat="'+esc(r.cat)+'" data-start-name="'+esc(r.name)+'"><span>'+esc(r.name)+'</span></button>').join("")+'</div>'
-        : '<p class="sub-note">名前を空のまま開始すると「'+esc(c.name)+'」として記録します。</p>')+
-    '</div>';
-  }
-  h+='</section>';
-
-  // today
-  const tk=todayKey(), a=dayStart(tk), b=a+24*H;
-  const items=clip(a,b), itemsAll=clip(a,b,"all");
-  h+='<section class="section"><h2 class="h2">今日の記録<small class="num">'+(items.length? "合計 "+fmtDur(items.reduce((s,i)=>s+(i.t-i.s),0)) : "")+'</small></h2>';
-  if(itemsAll.length){
-    h+=ribbonHTML(a,b,items)+'<p class="sub-note" style="margin:12px 0 8px">行を押すと修正・削除、▶でもう一度始める、☆でピン留めできます</p>';
-    h+=listHTML(itemsAll.slice().reverse());
   }else{
-    h+='<div class="empty">まだ記録がありません</div>';
+    h+='<div class="empty">この日の記録はまだありません</div>';
   }
   h+='</section>';
   return h;
+}
+/** 画面の下：なぞって塗る色のボタン（カテゴリ） */
+function paintBarHTML(){
+  const sel=UI.fill ? null : UI.paint;
+  return '<div class="paintbar">'+
+    (UI.fill ? '<div class="paintbar-head fill"><span>'+esc(hm(UI.fill.s)+"〜"+hm(UI.fill.e))+' を塗る色を選んでください</span><button class="icon-x" data-action="fill-off" aria-label="やめる">×</button></div>'
+      : sel ? '<div class="paintbar-head"><span>タイムラインをなぞって塗る</span><button class="icon-x" data-action="paint-off" aria-label="塗るのをやめる">×</button></div>' : '')+
+    '<div class="paintbar-row" role="group" aria-label="塗る色">'+activeCats().map(c=>
+      '<button class="paint-chip" style="--c:'+esc(c.color)+'" data-paint="'+esc(c.id)+'" aria-pressed="'+(sel===c.id)+'">'+iconSVG(iconOf(c))+'<span>'+esc(c.name)+'</span></button>'
+    ).join("")+'</div></div>';
+}
+
+/* なぞって塗る：指（マウス）の動き */
+const Paint={ on:false, a:0, limit:0, t0:0, t1:0, lastY:0, raf:0, pendingRender:false };
+function paintTimeAt(clientY){
+  const track=document.getElementById("tlTrack"); if(!track) return null;
+  const r=track.getBoundingClientRect();
+  const raw=Paint.a+(clientY-r.top)/HOUR_PX*H;
+  const snapped=Paint.a+Math.round((raw-Paint.a)/(5*MIN))*5*MIN;   // 5 分きざみ
+  return Math.max(Paint.a, Math.min(snapped, Paint.limit, Paint.a+24*H));
+}
+function paintDraw(){
+  const el=document.getElementById("tlPaint"); if(!el) return;
+  const lo=Math.min(Paint.t0,Paint.t1), hi=Math.max(Paint.t0,Paint.t1), c=catOf(UI.paint);
+  el.hidden=false;
+  el.style.setProperty("--c", c.color);
+  el.style.top=((lo-Paint.a)/H*HOUR_PX)+"px";
+  el.style.height=Math.max(2,(hi-lo)/H*HOUR_PX)+"px";
+  const lab=t=>t-Paint.a>=24*H ? "24:00" : String(new Date(t).getHours())+":"+pad(new Date(t).getMinutes());
+  el.firstChild.textContent=lab(lo)+" – "+lab(hi);
+}
+function paintAutoScroll(){
+  if(!Paint.on) return;
+  const y=Paint.lastY, top=70, bottom=window.innerHeight-200;
+  let dy=0;
+  if(y<top) dy=-Math.ceil((top-y)/6);
+  else if(y>bottom) dy=Math.ceil((y-bottom)/6);
+  if(dy){ window.scrollBy(0,dy); const t=paintTimeAt(y); if(t!=null){ Paint.t1=t; paintDraw(); } }
+  Paint.raf=requestAnimationFrame(paintAutoScroll);
+}
+function paintStart(e){
+  const tl=e.target.closest(".tl"); if(!tl || !UI.paint || !canAct()) return;
+  if(e.button!=null && e.button!==0) return;
+  e.preventDefault();
+  Paint.on=true; Paint.a=Number(tl.dataset.a); Paint.limit=Number(tl.dataset.limit);
+  Paint.lastY=e.clientY;
+  Paint.t0=Paint.t1=paintTimeAt(e.clientY);
+  if(Paint.t0>=Paint.limit){ Paint.on=false; toast("今の時刻より先は塗れません"); return; }
+  paintDraw();
+  try{ e.target.setPointerCapture && e.target.setPointerCapture(e.pointerId); }catch(err){}
+  Paint.raf=requestAnimationFrame(paintAutoScroll);
+}
+function paintMove(e){
+  if(!Paint.on) return;
+  e.preventDefault();
+  Paint.lastY=e.clientY;
+  const t=paintTimeAt(e.clientY); if(t==null) return;
+  Paint.t1=t; paintDraw();
+}
+function paintEnd(){
+  if(!Paint.on) return;
+  Paint.on=false; cancelAnimationFrame(Paint.raf);
+  const lo=Math.min(Paint.t0,Paint.t1), hi=Math.max(Paint.t0,Paint.t1);
+  if(hi-lo<5*MIN || !UI.paint){ const el=document.getElementById("tlPaint"); if(el) el.hidden=true; if(Paint.pendingRender){ Paint.pendingRender=false; render(); } return; }
+  const before=allEntries().map(x=>Object.assign({},x));
+  const c=catOf(UI.paint);
+  paintRange(c.id, c.name, lo, hi);
+  Paint.pendingRender=false;
+  commit(new Set());
+  showUndo(before, "「"+c.name+"」で塗りました");
+}
+/* 分析の「空き〜・タップで塗る」：記録タブのその日に移り、その範囲を選んだ状態にする */
+function goFill(s, e){
+  UI.tab="log"; UI.paint=null; UI.anSel=null;
+  UI.logOffset=Math.max(0, Math.round((dayStart(todayKey())-dayStart(dayKey(s)))/(24*H)));
+  UI.fill={s, e}; UI.scrollToFill=true;
+  render();
+}
+function fillWith(catId){
+  const f=UI.fill; if(!f || !canAct()) return;
+  const c=catOf(catId), before=allEntries().map(x=>Object.assign({},x));
+  UI.fill=null;
+  paintRange(c.id, c.name, f.s, Math.min(f.e, Date.now()));
+  commit(new Set());
+  showUndo(before, "「"+c.name+"」で塗りました");
+}
+/* 塗ったあとの「元に戻す」 */
+let undoTimer=null, undoState=null;
+function showUndo(before, msg){
+  undoState={before, msg};
+  clearTimeout(undoTimer);
+  undoTimer=setTimeout(()=>{ undoState=null; const el=document.getElementById("undoBar"); if(el) el.remove(); },5000);
+  render();
+}
+function undoBarHTML(){
+  if(!undoState) return "";
+  return '<div class="shift in" id="undoBar" role="status"><span>'+esc(undoState.msg)+'</span><button data-action="paint-undo">元に戻す</button></div>';
+}
+function undoPaint(){
+  if(!undoState) return;
+  setEntries(undoState.before);
+  undoState=null; clearTimeout(undoTimer);
+  commit(new Set());
+  toast("塗る前に戻しました");
+}
+
+/* ---------- 設定 ---------- */
+function renderSettings(){
+  const item=(action,label,sub)=>'<button class="menu-item" data-action="'+action+'"><span><b>'+label+'</b><small>'+sub+'</small></span>'+ICON_R+'</button>';
+  return '<div class="page-head"><button class="back-link" data-tab="home">'+ICON_L+'<span>ホーム</span></button><h1>設定</h1></div>'+
+    '<div class="menu">'+
+      item("cats","カテゴリの編集","名前・色・アイコン")+
+      item("shortcuts","ショートカット用のURL","iPhone のショートカットに貼る URL")+
+      item("backup","バックアップ","書き出し・ファイルから読み込み")+
+      item("setup","接続の設定","保存先（GAS）の URL と合言葉")+
+      (finePointer() ? item("compact-on","小さく表示","PC で画面の端に置いて使う") : '')+
+    '</div>'+
+    '<p class="sub-note" style="text-align:center;margin-top:18px">記録はあなたの Google スプレッドシートに保存されます。</p>';
 }
 function placeholderFor(id){
   return ({dx:"AI駆動開発の調査",ca:"1on1の準備",om:"インタビュー記事の執筆",side:"Uber Eats配達",study:"NestJSの学習",meal:"昼ごはん",home:"洗濯",move:"通勤",fun:"ゲーム",other:"買い物"})[id] || "やったこと";
 }
 
-function ribbonHTML(a,b,items){
-  let lo,hi;
-  if(items.length){
-    lo=Math.max(a,floorHour(items[0].s));
-    hi=Math.min(b,ceilHour(Math.max.apply(null,items.map(i=>i.t))));
-  }else{ lo=a+8*H; hi=a+20*H; }
-  if(hi-lo<6*H){ hi=Math.min(b,lo+6*H); if(hi-lo<6*H) lo=Math.max(a,hi-6*H); }
-  const span=hi-lo;
-  let s='<div class="ribbon" role="img" aria-label="時間帯ごとの記録">';
-  for(const i of items){
-    const c=catOf(i.e.cat);
-    s+='<div class="seg-bar" style="--c:'+esc(c.color)+';left:'+((i.s-lo)/span*100).toFixed(3)+'%;width:'+((i.t-i.s)/span*100).toFixed(3)+'%" title="'+esc(hm(i.s)+"–"+hm(i.t)+" "+i.e.name)+'"></div>';
-  }
-  s+='</div><div class="ticks num">';
-  const step = span>16*H ? 4*H : span>10*H ? 3*H : span>6*H ? 2*H : H;
-  for(let t=lo;t<=hi;t+=step){
-    const pos=(t-lo)/span*100;
-    const label = t-a>=24*H ? "24" : String(new Date(t).getHours());
-    const cls = t===lo ? "first" : (hi-t<step*0.5 && t!==lo ? "last" : "");
-    s+='<span class="'+cls+'" style="left:'+pos.toFixed(3)+'%">'+label+'時</span>';
-  }
-  s+='</div><div class="legend-note"><i></i>記録のない時間</div>';
-  return s;
-}
-function listHTML(items){
-  const now=Date.now();
-  return '<div class="list">'+items.map(i=>{
-    const e=i.e, c=catOf(e.cat), run=e.end==null;
-    const dur=(run? now : e.end)-e.start;
-    const pinned=isPinned(e.cat,e.name);
-    return '<div class="item'+(run?" running":"")+(e.side?" side":"")+'" style="--c:'+esc(c.color)+'">'+
-      '<span class="item-bar"></span>'+
-      '<button class="item-main" data-edit="'+esc(e.id)+'" aria-label="'+esc(e.name+"を直す")+'">'+
-        '<span class="item-time num">'+hm(e.start)+'<br>'+(run?"記録中":hm(e.end))+'</span>'+
-        '<span><span class="item-name">'+esc(e.name)+'</span><br><span class="item-cat">'+esc(c.name)+(e.side?'<span class="tag-side">ながら</span>':'')+'</span></span>'+
-        '<span class="item-dur num"'+(run?' data-live-dur="'+e.start+'"':'')+'>'+(run? fmtShort(dur) : fmtDur(dur))+'</span>'+
-        '<span class="item-edit" aria-hidden="true">'+ICON_PEN+'</span>'+
-      '</button>'+
-      (run || c.gone ? '<span></span>' : '<button class="item-act" data-start-cat="'+esc(e.cat)+'" data-start-name="'+esc(e.name)+'" title="もう一度始める" aria-label="'+esc(e.name+"をもう一度始める")+'">'+ICON_PLAY+'</button>')+
-      (c.gone ? '<span></span>' : '<button class="item-act'+(pinned?" on":"")+'" data-pin-cat="'+esc(e.cat)+'" data-pin-name="'+esc(e.name)+'" aria-pressed="'+pinned+'" title="'+(pinned?"ピン留めを外す":"ピン留めする")+'">'+(pinned?ICON_STAR_ON:ICON_STAR)+'</button>')+
-    '</div>';
-  }).join("")+'</div>';
-}
+/* ---------- 分析 ---------- */
+/** いま見ている期間（日・週・月・全期間）。UI.anOffset は日・週・月の単位でいくつ前か */
 function rangeInfo(){
-  const tk=todayKey();
-  if(UI.range==="day"){
-    const k=addDays(tk,-UI.dayOffset); const a=dayStart(k);
-    return {keys:[k], a, b:a+24*H, n:1, key:k};
+  const tk=todayKey(), now=Date.now(), off=UI.anOffset;
+  const keysFrom=(k0,n)=>{ const ks=[]; for(let i=0;i<n;i++) ks.push(addDays(k0,i)); return ks; };
+  const fin=(o)=>{
+    o.a=dayStart(o.keys[0]); o.b=dayStart(o.keys[o.keys.length-1])+24*H;
+    o.n=Math.max(1, o.keys.filter(k=>k<=tk).length);   // 平均に使う日数（今日まで）
+    return o;
+  };
+  if(UI.range==="week"){
+    const d=new Date(dayStart(tk)), mon=addDays(tk, -((d.getDay()+6)%7) - 7*off);
+    const keys=keysFrom(mon,7);
+    const lab=k=>{ const x=new Date(dayStart(k)); return (x.getMonth()+1)+"月"+x.getDate()+"日"; };
+    return fin({mode:"week", keys, title: off===0?"今週":off===1?"先週":off+"週間前", sub: lab(keys[0])+"〜"+lab(keys[6])});
   }
-  const n=UI.range==="7"?7:30, keys=[];
-  for(let i=n-1;i>=0;i--) keys.push(addDays(tk,-i));
-  return {keys, a:dayStart(keys[0]), b:dayStart(tk)+24*H, n};
+  if(UI.range==="month"){
+    const d=new Date(dayStart(tk)); const first=new Date(d.getFullYear(), d.getMonth()-off, 1);
+    const days=new Date(first.getFullYear(), first.getMonth()+1, 0).getDate();
+    return fin({mode:"month", keys:keysFrom(dayKey(first.getTime()),days), title: off===0?"今月":off===1?"先月":off+"か月前", sub:first.getFullYear()+"年"+(first.getMonth()+1)+"月"});
+  }
+  if(UI.range==="all"){
+    let first=null;
+    for(const day of Object.values(S.days)) for(const e of day.entries) if(first==null || e.start<first) first=e.start;
+    const k0=first==null? tk : dayKey(first);
+    const n=Math.round((dayStart(tk)-dayStart(k0))/(24*H))+1;
+    const keys=keysFrom(k0,n);
+    return fin({mode:"all", keys, title:"全期間", sub: dayLabel(k0)+"から"});
+  }
+  const k=addDays(tk,-off);
+  return fin({mode:"day", keys:[k], key:k, title: off===0?"今日":off===1?"昨日":dayLabel(k), sub: off<=1 ? dayLabel(k) : ""});
 }
 function renderAnalysis(){
   const R=rangeInfo(), items=clip(R.a,R.b);
   const total=items.reduce((s,i)=>s+(i.t-i.s),0);
   const ids=new Set(items.map(i=>i.e.id));
-  let h='<div class="an-head"><div class="seg" role="group" aria-label="期間">'+
-    [["day","1日"],["7","7日間"],["30","30日間"]].map(([v,l])=>'<button data-range="'+v+'" aria-pressed="'+(UI.range===v)+'">'+l+'</button>').join("")+'</div>';
-  if(UI.range==="day"){
-    h+='<div class="daynav"><button class="icon-btn" data-action="prev" aria-label="前の日">'+ICON_L+'</button>'+
-      '<strong>'+(UI.dayOffset===0?"今日":esc(dayLabel(R.key)))+'</strong>'+
-      '<button class="icon-btn" data-action="next" aria-label="次の日"'+(UI.dayOffset===0?" disabled":"")+'>'+ICON_R+'</button></div>';
-  }
-  h+='</div>';
+  let h='<div class="seg an-tabs" role="group" aria-label="期間">'+
+    [["day","日"],["week","週"],["month","月"],["all","全期間"]].map(([v,l])=>'<button data-range="'+v+'" aria-pressed="'+(UI.range===v)+'">'+l+'</button>').join("")+'</div>';
+  const unit={day:"日",week:"週",month:"月"}[R.mode];
+  h+='<section class="an-nav">'+
+    (unit ? '<button class="icon-btn" data-action="prev" aria-label="前の'+unit+'">'+ICON_L+'</button>' : '<span></span>')+
+    '<div><b>'+esc(R.title)+'</b>'+(R.sub?'<small>'+esc(R.sub)+'</small>':'')+'</div>'+
+    (unit ? '<button class="icon-btn" data-action="next" aria-label="次の'+unit+'"'+(UI.anOffset===0?" disabled":"")+'>'+ICON_R+'</button>' : '<span></span>')+
+  '</section>';
 
-  // stats
-  if(UI.range==="day"){
-    h+='<div class="stats">'+stat(fmtShort(total),"記録した時間")+stat(ids.size+"件","行動の数")+stat(ids.size? fmtShort(total/ids.size):"–","1件あたり")+'</div>';
-  }else{
+  if(R.mode==="day"){
+    h+='<section class="chart-card">'+donutSVG(R, items, total)+legendHTML(items)+selInfoHTML(items, true)+gapsHTML(R, items)+'</section>';
+  }else if(R.mode==="week" || R.mode==="month"){
     h+='<div class="stats">'+stat(fmtShort(total),"記録した時間")+stat(fmtShort(total/R.n),"1日あたり")+stat((ids.size/R.n).toFixed(1)+"回","1日の切り替え")+'</div>';
+    h+='<section class="chart-card">'+daysSVG(R, items)+selInfoHTML(items, false)+'</section>';
+    if(items.length) h+=usualHTML(R, items);
+  }else{
+    const daysWith=new Set(items.map(i=>dayKey(i.s))).size;
+    h+='<div class="stats">'+stat(daysWith+"日","記録した日数")+stat(fmtShort(daysWith? total/daysWith : 0),"1日の平均")+stat(fmtShort(total),"合計")+'</div>';
   }
 
   if(!items.length){
     h+='<div class="section"><div class="empty">この期間の記録はまだありません</div></div>';
-    if(UI.range==="day") h+='<div style="margin-top:10px"><button class="link" data-action="add" data-day="'+R.key+'">この日の行動を追加する</button></div>';
     return h;
   }
-
-  // timeline / stack
-  if(UI.range==="day"){
-    h+='<section class="section"><h2 class="h2">1日の流れ</h2>'+ribbonHTML(R.a,R.b,items)+'</section>';
-  }else{
-    h+='<section class="section"><h2 class="h2">日ごとの内訳</h2>'+stackHTML(R.keys)+'</section>';
-  }
-
-  // categories
   const byCat={};
   items.forEach(i=>{ byCat[i.e.cat]=(byCat[i.e.cat]||0)+(i.t-i.s); });
-  const catRows=Object.entries(byCat).sort((x,y)=>y[1]-x[1]);
-  const maxC=catRows[0][1];
-  h+='<section class="section"><h2 class="h2">カテゴリ別</h2><div class="bars">'+catRows.map(([id,v])=>{
-    const c=catOf(id);
-    return '<div class="bar-row" style="--c:'+esc(c.color)+'"><span class="label"><i class="dot"></i><span>'+esc(c.name)+'</span></span>'+
-      '<span class="val num">'+fmtShort(v)+'（'+Math.round(v/total*100)+'%）</span>'+
-      '<span class="bar-track"><span class="bar-fill" style="display:block;width:'+(v/maxC*100).toFixed(2)+'%"></span></span></div>';
-  }).join("")+'</div></section>';
+  h+=catSectionHTML(byCat, total, R.mode==="day" ? "カテゴリ別" : "カテゴリ別の合計");
+  if(R.mode==="day") h+=ratioSectionHTML(byCat);
+  h+=rankSectionHTML(items);
+  h+=sideSectionHTML(R, items);
+  return h;
+}
 
-  // work ratio
-  const w={dx:byCat.dx||0, ca:byCat.ca||0, om:byCat.om||0};
-  const ws=w.dx+w.ca+w.om;
-  if(ws>0 && ["dx","ca","om"].every(id=>S.settings.categories.some(c=>c.id===id))){
-    const r=id=>(w[id]/ws*10);
-    const part=(id,val,tot)=>{ const c=catOf(id); const p=val/tot*100; return p>0? '<i style="--c:'+esc(c.color)+';width:'+p.toFixed(2)+'%">'+(p>=12? (id==="dx"?val.toFixed(1):val.toFixed(1)):"")+'</i>' : ""; };
-    h+='<section class="section"><h2 class="h2">本業3部門の配分<small>目安 7 : 1.5 : 1.5</small></h2><div class="ratio">'+
-      '<div class="ratio-line"><span>実際</span><div class="ratio-bar">'+part("dx",r("dx"),10)+part("ca",r("ca"),10)+part("om",r("om"),10)+'</div></div>'+
-      '<div class="ratio-line"><span>目安</span><div class="ratio-bar">'+part("dx",IDEAL.dx,10)+part("ca",IDEAL.ca,10)+part("om",IDEAL.om,10)+'</div></div>'+
-      '<div class="ratio-keys">'+["dx","ca","om"].map(id=>{const c=catOf(id);return '<span><i class="dot" style="--c:'+esc(c.color)+'"></i>'+esc(c.name)+' '+fmtShort(w[id])+'</span>';}).join("")+'</div>'+
-    '</div></section>';
+/* --- 日：24 時間の円グラフ --- */
+function arcPath(cx,cy,r,a0,a1){   // 角度は度（0 が上、時計回り）
+  const p=a=>{ const t=(a-90)*Math.PI/180; return (cx+r*Math.cos(t)).toFixed(2)+" "+(cy+r*Math.sin(t)).toFixed(2); };
+  if(a1-a0>=359.99) return "M "+p(0)+" A "+r+" "+r+" 0 1 1 "+p(180)+" A "+r+" "+r+" 0 1 1 "+p(359.99);
+  return "M "+p(a0)+" A "+r+" "+r+" 0 "+(a1-a0>180?1:0)+" 1 "+p(a1);
+}
+function donutSVG(R, items, total){
+  const cx=150, cy=150, r=104, sw=34, now=Date.now();
+  const ang=t=>Math.max(0,Math.min(360,(t-R.a)/(24*H)*360));
+  const past=ang(Math.min(now,R.b));
+  let s='<svg class="chart-svg donut" viewBox="0 0 300 300" role="img" aria-label="24時間の円グラフ">';
+  s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+r+'" fill="none" stroke-width="'+sw+'" class="ring-future"/>';
+  if(past>0) s+='<path d="'+arcPath(cx,cy,r,0,past)+'" fill="none" stroke-width="'+sw+'" class="ring-past"/>';
+  items.forEach(i=>{
+    let a0=ang(i.s), a1=ang(i.t); if(a1-a0<0.8) a1=Math.min(360,a0+0.8);
+    const c=catOf(i.e.cat), sel=UI.anSel===i.e.id;
+    s+='<path d="'+arcPath(cx,cy,r,a0,a1)+'" fill="none" stroke="'+esc(c.color)+'" stroke-width="'+(sel?sw+8:sw)+'" class="arc'+(sel?" sel":"")+'" data-arc="'+esc(i.e.id)+'"><title>'+esc(i.e.name+" "+hm(i.s)+"–"+hm(i.t))+'</title></path>';
+  });
+  for(let hh=0;hh<24;hh++){   // 1 時間ごとの小さな目盛り
+    const t=(hh*15-90)*Math.PI/180, r0=r+sw/2+2, r1=r0+(hh%6===0?7:3);
+    s+='<line x1="'+(cx+r0*Math.cos(t)).toFixed(1)+'" y1="'+(cy+r0*Math.sin(t)).toFixed(1)+'" x2="'+(cx+r1*Math.cos(t)).toFixed(1)+'" y2="'+(cy+r1*Math.sin(t)).toFixed(1)+'" class="tick'+(hh%6===0?" major":"")+'"/>';
   }
+  [[0,cx,14],[6,290,cy+5],[12,cx,296],[18,10,cy+5]].forEach(([l,x,y])=>{ s+='<text x="'+x+'" y="'+y+'" class="ax" text-anchor="middle">'+l+'</text>'; });
+  s+='<text x="'+cx+'" y="'+(cy+4)+'" class="big num" text-anchor="middle">'+esc(total? fmtDur(total) : "0分")+'</text>';
+  s+='<text x="'+cx+'" y="'+(cy+28)+'" class="small" text-anchor="middle">記録した時間</text>';
+  return s+'</svg>';
+}
+function legendHTML(items){
+  const seen=[]; items.forEach(i=>{ if(!seen.includes(i.e.cat)) seen.push(i.e.cat); });
+  if(!seen.length) return "";
+  return '<div class="legend">'+seen.map(id=>{ const c=catOf(id); return '<span><i class="dot" style="--c:'+esc(c.color)+'"></i>'+esc(c.name)+'</span>'; }).join("")+'</div>';
+}
+function selInfoHTML(items, again){
+  const it=UI.anSel && items.find(i=>i.e.id===UI.anSel);
+  if(!it) return '<p class="sub-note chart-hint">'+(again? "色の部分を押すと、行動と時刻が出ます" : "棒の色の部分を押すと、行動と時刻が出ます")+'</p>';
+  const e=it.e, c=catOf(e.cat), run=e.end==null;
+  return '<div class="sel-info" style="--c:'+esc(c.color)+'"><span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+
+    '<div><b>'+esc(e.name)+'</b><small class="num">'+esc(dayLabel(dayKey(e.start)))+' '+hm(e.start)+'〜'+(run?"記録中":hm(e.end))+'（'+esc(fmtDur((run?Date.now():e.end)-e.start))+'）・'+esc(c.name)+'</small></div>'+
+    '<button class="sbtn" data-edit="'+esc(e.id)+'">直す</button></div>'+
+    (again ? '<p class="sub-note chart-hint">もう一度押すと「記録を直す」が開きます</p>' : '');
+}
+function gapsHTML(R, items){
+  const end=Math.min(Date.now(), R.b), gaps=[];
+  let cur=R.a;
+  items.forEach(i=>{ if(i.s-cur>=10*MIN) gaps.push([cur,i.s]); cur=Math.max(cur,i.t); });
+  if(end-cur>=10*MIN) gaps.push([cur,end]);
+  if(!gaps.length) return "";
+  const lab=t=>t-R.a>=24*H ? "24:00" : String(new Date(t).getHours())+":"+pad(new Date(t).getMinutes());
+  return '<div class="gaps">'+gaps.map(([s,t])=>'<button class="gap-btn" data-fill-s="'+s+'" data-fill-e="'+t+'">空き <span class="num">'+lab(s)+'〜'+lab(t)+'</span>・タップで塗る</button>').join("")+'</div>';
+}
 
-  // ranking
+/* --- 週・月：毎日の縦の棒（上が 0 時） --- */
+function daysSVG(R, items){
+  const W=340, axis=26, top=6, hourPx=R.mode==="week" ? 18 : 12, H24=hourPx*24, foot=R.mode==="week" ? 34 : 20;
+  const n=R.keys.length, gap=R.mode==="week" ? 5 : 1.5, colW=(W-axis-4-(n-1)*gap)/n, now=Date.now(), tk=todayKey();
+  const x=i=>axis+4+i*(colW+gap), y=t=>top+t/H*hourPx;
+  let s='<svg class="chart-svg days" viewBox="0 0 '+W+' '+(top+H24+foot)+'" role="img" aria-label="毎日の時間の使い方">';
+  for(let hh=0;hh<=24;hh++){
+    const major=hh%3===0;
+    if(R.mode==="week" || major) s+='<line x1="'+axis+'" x2="'+W+'" y1="'+y(hh*H).toFixed(1)+'" y2="'+y(hh*H).toFixed(1)+'" class="grid'+(major?" major":"")+'"/>';
+    if(major) s+='<text x="'+(axis-5)+'" y="'+(y(hh*H)+4).toFixed(1)+'" class="ax" text-anchor="end">'+hh+'</text>';
+  }
+  R.keys.forEach((k,i)=>{
+    const a=dayStart(k), pastH=Math.max(0,Math.min(24*H, now-a)), isT=k===tk;
+    s+='<rect x="'+x(i).toFixed(2)+'" y="'+top+'" width="'+colW.toFixed(2)+'" height="'+H24+'" rx="'+(R.mode==="week"?4:1.5)+'" class="col-future"/>';
+    if(pastH>0) s+='<rect x="'+x(i).toFixed(2)+'" y="'+top+'" width="'+colW.toFixed(2)+'" height="'+(y(pastH)-top).toFixed(2)+'" rx="'+(R.mode==="week"?4:1.5)+'" class="col-past"/>';
+    items.forEach(it=>{
+      const s0=Math.max(it.s,a), t0=Math.min(it.t,a+24*H); if(t0<=s0) return;
+      const c=catOf(it.e.cat), hgt=Math.max(1,(t0-s0)/H*hourPx), sel=UI.anSel===it.e.id;
+      s+='<rect x="'+x(i).toFixed(2)+'" y="'+y(s0-a).toFixed(2)+'" width="'+colW.toFixed(2)+'" height="'+hgt.toFixed(2)+'" fill="'+esc(c.color)+'" class="blk'+(sel?" sel":"")+'" data-arc="'+esc(it.e.id)+'"><title>'+esc(it.e.name+" "+hm(it.s)+"–"+hm(it.t))+'</title></rect>';
+      if(R.mode==="week" && hgt>=20 && colW>=26){   // 大きいブロックにはカテゴリのアイコン
+        const sz=14, ix=x(i)+colW/2-sz/2, iy=y(s0-a)+hgt/2-sz/2;
+        s+='<g class="blk-ic" stroke="'+(isLight(c.color)?"#1D2A3A":"#fff")+'" transform="translate('+ix.toFixed(1)+' '+iy.toFixed(1)+') scale('+(sz/24)+')" pointer-events="none">'+ICONS[iconOf(c)].d+'</g>';
+      }
+    });
+    if(isT) s+='<rect x="'+(x(i)-1.5).toFixed(2)+'" y="'+(top-1.5)+'" width="'+(colW+3).toFixed(2)+'" height="'+(H24+3)+'" rx="5" class="col-today"/>';
+    const d=new Date(a);
+    if(R.mode==="week"){
+      s+='<text x="'+(x(i)+colW/2).toFixed(1)+'" y="'+(top+H24+15)+'" class="ax'+(isT?" today":"")+'" text-anchor="middle">'+WD[d.getDay()]+'</text>';
+      s+='<text x="'+(x(i)+colW/2).toFixed(1)+'" y="'+(top+H24+29)+'" class="ax'+(isT?" today":"")+'" text-anchor="middle">'+(d.getMonth()+1)+'/'+d.getDate()+'</text>';
+    }else if(d.getDate()===1 || d.getDate()%5===0 || isT){
+      s+='<text x="'+(x(i)+colW/2).toFixed(1)+'" y="'+(top+H24+15)+'" class="ax'+(isT?" today":"")+'" text-anchor="middle">'+d.getDate()+'</text>';
+    }
+  });
+  if(R.keys.includes(tk)){ const yy=y(Math.min(24*H, now-dayStart(tk))); s+='<line x1="'+axis+'" x2="'+W+'" y1="'+yy.toFixed(1)+'" y2="'+yy.toFixed(1)+'" class="nowline"/>'; }
+  return s+'</svg>';
+}
+/** 明るい色か（上に載せるアイコンを濃い色にするため） */
+function isLight(hex){
+  const m=/^#?([0-9a-f]{6})$/i.exec(String(hex||"")); if(!m) return false;
+  const n=parseInt(m[1],16), r=n>>16&255, g=n>>8&255, b=n&255;
+  return (0.299*r+0.587*g+0.114*b) > 170;
+}
+/** いつもの時間割：1 時間ごとに、その期間でいちばん長く記録されたカテゴリ */
+function usualHTML(R, items){
+  const slots=[];
+  for(let hh=0;hh<24;hh++){
+    const ms={}, days={};
+    R.keys.forEach(k=>{
+      const a=dayStart(k)+hh*H, b=a+H;
+      items.forEach(it=>{ const o=Math.min(it.t,b)-Math.max(it.s,a); if(o>0){ ms[it.e.cat]=(ms[it.e.cat]||0)+o; (days[it.e.cat]=days[it.e.cat]||new Set()).add(k); } });
+    });
+    const best=Object.entries(ms).sort((p,q)=>q[1]-p[1])[0];
+    slots.push(best && best[1]>=5*MIN ? {cat:best[0], days:days[best[0]]} : null);
+  }
+  const runs=[];
+  slots.forEach((sl,hh)=>{
+    const last=runs[runs.length-1];
+    if(sl && last && last.cat===sl.cat && last.to===hh){ last.to=hh+1; sl.days.forEach(d=>last.days.add(d)); }
+    else if(sl) runs.push({cat:sl.cat, from:hh, to:hh+1, days:new Set(sl.days)});
+  });
+  const cell=13;
+  let strip='<svg class="usual-strip" viewBox="0 0 46 '+(24*cell+8)+'" role="img" aria-label="1時間ごとのいつものカテゴリ">';
+  slots.forEach((sl,hh)=>{
+    strip+='<rect x="22" y="'+(4+hh*cell)+'" width="20" height="'+(cell-1.5)+'" rx="2.5" '+(sl? 'fill="'+esc(catOf(sl.cat).color)+'"' : 'class="col-past"')+'/>';
+    if(hh%3===0) strip+='<text x="17" y="'+(4+hh*cell+9)+'" class="ax" text-anchor="end">'+hh+'</text>';
+  });
+  strip+='</svg>';
+  return '<section class="section"><h2 class="h2">いつもの時間割<small>1時間ごとに、いちばん長かったカテゴリ</small></h2>'+
+    '<div class="usual">'+strip+'<ul class="usual-list">'+(runs.length ? runs.map(r=>{ const c=catOf(r.cat);
+      return '<li style="--c:'+esc(c.color)+'"><span class="num">'+r.from+'〜'+r.to+'時</span><i class="dot"></i><b>'+esc(c.name)+'</b><small>（'+r.days.size+'日）</small></li>'; }).join("")
+      : '<li>まだ傾向が出るほどの記録がありません</li>')+'</ul></div></section>';
+}
+
+/* --- 下の枠（カテゴリ別・本業3部門・時間を使った行動・ながら行動） --- */
+function catSectionHTML(byCat, total, title){
+  const rows=Object.entries(byCat).sort((x,y)=>y[1]-x[1]), max=rows[0][1];
+  return '<section class="section"><h2 class="h2">'+title+'</h2><div class="catsum">'+rows.map(([id,v])=>{ const c=catOf(id);
+    return '<div class="catsum-row" style="--c:'+esc(c.color)+'"><span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+
+      '<div class="catsum-body"><div class="catsum-top"><b>'+esc(c.name)+'</b><span class="num">'+esc(fmtShort(v))+'（'+Math.round(v/total*100)+'%）</span></div>'+
+      '<div class="catsum-bar"><i style="width:'+(v/max*100).toFixed(1)+'%"></i></div></div></div>';
+  }).join("")+'</div></section>';
+}
+function ratioSectionHTML(byCat){
+  const w={dx:byCat.dx||0, ca:byCat.ca||0, om:byCat.om||0}, ws=w.dx+w.ca+w.om;
+  if(!(ws>0 && ["dx","ca","om"].every(id=>S.settings.categories.some(c=>c.id===id)))) return "";
+  const r=id=>(w[id]/ws*10);
+  const part=(id,val,tot)=>{ const c=catOf(id); const p=val/tot*100; return p>0? '<i style="--c:'+esc(c.color)+';width:'+p.toFixed(2)+'%">'+(p>=12? val.toFixed(1):"")+'</i>' : ""; };
+  return '<section class="section"><h2 class="h2">本業3部門の配分<small>目安 7 : 1.5 : 1.5</small></h2><div class="ratio">'+
+    '<div class="ratio-line"><span>実際</span><div class="ratio-bar">'+part("dx",r("dx"),10)+part("ca",r("ca"),10)+part("om",r("om"),10)+'</div></div>'+
+    '<div class="ratio-line"><span>目安</span><div class="ratio-bar">'+part("dx",IDEAL.dx,10)+part("ca",IDEAL.ca,10)+part("om",IDEAL.om,10)+'</div></div>'+
+    '<div class="ratio-keys">'+["dx","ca","om"].map(id=>{const c=catOf(id);return '<span><i class="dot" style="--c:'+esc(c.color)+'"></i>'+esc(c.name)+' '+fmtShort(w[id])+'</span>';}).join("")+'</div>'+
+  '</div></section>';
+}
+function rankSectionHTML(items){
   const byName={};
   items.forEach(i=>{ const k=i.e.cat+"\u0001"+i.e.name; if(!byName[k]) byName[k]={cat:i.e.cat,name:i.e.name,ms:0,ids:new Set()}; byName[k].ms+=i.t-i.s; byName[k].ids.add(i.e.id); });
   const ranks=Object.values(byName).sort((x,y)=>y.ms-x.ms).slice(0,10);
-  h+='<section class="section"><h2 class="h2">時間を使った行動<small>上位'+ranks.length+'件</small></h2><div class="rank">'+ranks.map((r,idx)=>{
+  return '<section class="section"><h2 class="h2">時間を使った行動<small>上位'+ranks.length+'件</small></h2><div class="rank">'+ranks.map((r,idx)=>{
     const c=catOf(r.cat);
     return '<div class="rank-row" style="--c:'+esc(c.color)+'"><span class="pos num">'+(idx+1)+'</span>'+
       '<span class="nm"><i class="dot"></i><span>'+esc(r.name)+'</span></span>'+
       '<span class="v num">'+fmtShort(r.ms)+'<small>'+r.ids.size+'回</small></span></div>';
   }).join("")+'</div></section>';
-
-  // side activities
+}
+function sideSectionHTML(R, items){
   const sideItems=clip(R.a,R.b,"side");
-  if(sideItems.length){
-    const sTot=sideItems.reduce((x,i)=>x+(i.t-i.s),0);
-    const g={};
-    sideItems.forEach(si=>{
-      const k=si.e.cat+"\u0001"+si.e.name;
-      if(!g[k]) g[k]={cat:si.e.cat,name:si.e.name,ms:0,ids:new Set(),on:{}};
-      g[k].ms+=si.t-si.s; g[k].ids.add(si.e.id);
-      items.forEach(m=>{ const o=Math.min(si.t,m.t)-Math.max(si.s,m.s); if(o>=1000) g[k].on[m.e.cat]=(g[k].on[m.e.cat]||0)+o; });
-    });
-    const rows=Object.values(g).sort((x,y)=>y.ms-x.ms);
-    h+='<section class="section"><h2 class="h2">ながら行動<small>合計 '+fmtShort(sTot)+'</small></h2>'+
-      '<p class="sub-note" style="margin:-4px 0 10px">メインの行動に重ねた時間です。上の合計やカテゴリ別には含めていません。</p><div class="rank">'+rows.map(r=>{
-        const c=catOf(r.cat);
-        const on=Object.entries(r.on).sort((x,y)=>y[1]-x[1]).slice(0,2).map(([id,v])=>catOf(id).name+"中 "+fmtShort(v)).join("、");
-        return '<div class="rank-row" style="--c:'+esc(c.color)+';grid-template-columns:1fr auto"><span class="nm" style="flex-wrap:wrap"><i class="dot"></i><span>'+esc(r.name)+'</span>'+(on?'<small class="side-on">'+esc(on)+'</small>':'')+'</span>'+
-          '<span class="v num">'+fmtShort(r.ms)+'<small>'+r.ids.size+'回</small></span></div>';
-      }).join("")+'</div></section>';
-  }
+  if(!sideItems.length) return "";
+  const sTot=sideItems.reduce((x,i)=>x+(i.t-i.s),0);
+  const g={};
+  sideItems.forEach(si=>{
+    const k=si.e.cat+"\u0001"+si.e.name;
+    if(!g[k]) g[k]={cat:si.e.cat,name:si.e.name,ms:0,ids:new Set(),on:{}};
+    g[k].ms+=si.t-si.s; g[k].ids.add(si.e.id);
+    items.forEach(m=>{ const o=Math.min(si.t,m.t)-Math.max(si.s,m.s); if(o>=1000) g[k].on[m.e.cat]=(g[k].on[m.e.cat]||0)+o; });
+  });
+  const rows=Object.values(g).sort((x,y)=>y.ms-x.ms);
+  return '<section class="section"><h2 class="h2">ながら行動<small>合計 '+fmtShort(sTot)+'</small></h2>'+
+    '<p class="sub-note" style="margin:-4px 0 10px">以前の記録で、メインの行動に重ねた時間です。上の合計やグラフには含めていません。</p><div class="rank">'+rows.map(r=>{
+      const c=catOf(r.cat);
+      const on=Object.entries(r.on).sort((x,y)=>y[1]-x[1]).slice(0,2).map(([id,v])=>catOf(id).name+"中 "+fmtShort(v)).join("、");
+      return '<div class="rank-row" style="--c:'+esc(c.color)+';grid-template-columns:1fr auto"><span class="nm" style="flex-wrap:wrap"><i class="dot"></i><span>'+esc(r.name)+'</span>'+(on?'<small class="side-on">'+esc(on)+'</small>':'')+'</span>'+
+        '<span class="v num">'+fmtShort(r.ms)+'<small>'+r.ids.size+'回</small></span></div>';
+    }).join("")+'</div></section>';
+}
 
-  // list for day
-  if(UI.range==="day"){
-    h+='<section class="section"><h2 class="h2">この日の記録<small>押すと直せます</small></h2>'+listHTML(clip(R.a,R.b,"all"))+
-      '<div style="margin-top:10px"><button class="link" data-action="add" data-day="'+R.key+'">この日の行動を追加する</button></div></section>';
-  }
-  h+='<div class="section"><button class="btn" data-action="csv">この期間の記録をCSVで書き出す</button></div>';
-  return h;
-}
 function stat(v,l){ return '<div class="stat"><b class="num">'+esc(v)+'</b><span>'+esc(l)+'</span></div>'; }
-function stackHTML(keys){
-  const order=S.settings.categories.map(c=>c.id);
-  const data=keys.map(k=>{
-    const a=dayStart(k), by={}; let tot=0;
-    clip(a,a+24*H).forEach(i=>{ const d=i.t-i.s; by[i.e.cat]=(by[i.e.cat]||0)+d; tot+=d; });
-    return {k,by,tot};
-  });
-  const max=Math.max(H, ...data.map(d=>d.tot));
-  const every = keys.length>10 ? 5 : 1;
-  let s='<div class="stack-max num">いちばん長い日 '+fmtShort(Math.max(...data.map(d=>d.tot)))+'</div><div class="stack">';
-  data.forEach(d=>{
-    const cats=Object.keys(d.by).sort((x,y)=>{ const ix=order.indexOf(x), iy=order.indexOf(y); return (ix<0?99:ix)-(iy<0?99:iy); });
-    s+='<div class="col" style="height:'+(d.tot/max*100).toFixed(2)+'%" title="'+esc(dayLabel(d.k)+" "+fmtShort(d.tot))+'">'+
-      cats.map(id=>'<i style="--c:'+esc(catOf(id).color)+';height:'+(d.by[id]/d.tot*100).toFixed(2)+'%"></i>').join("")+'</div>';
-  });
-  s+='</div><div class="col-labels num">';
-  data.forEach((d,idx)=>{
-    const dt=new Date(dayStart(d.k));
-    const show = keys.length<=10 || (keys.length-1-idx)%every===0;
-    s+='<span>'+(show? (keys.length<=10? WD[dt.getDay()] : (dt.getMonth()+1)+"/"+dt.getDate()) : "")+'</span>';
-  });
-  return s+'</div>';
-}
 
 /* ---------- modals ---------- */
 const modalRoot=document.getElementById("modal");
@@ -653,7 +927,7 @@ let modalOnClose=null;
 function openModal(html, setup, opts){
   lastFocus=document.activeElement;
   modalOnClose=null;
-  modalRoot.innerHTML='<div class="overlay'+(opts && opts.top ? ' top' : '')+'" data-close="1"><div class="sheet" role="dialog" aria-modal="true">'+html+'</div></div>';
+  modalRoot.innerHTML='<div class="overlay'+(opts && opts.top ? ' top' : '')+(opts && opts.bottom ? ' bottom' : '')+'" data-close="1"><div class="sheet" role="dialog" aria-modal="true">'+html+'</div></div>';
   const sheet=modalRoot.querySelector(".sheet");
   setup && setup(sheet);
   if(finePointer()){ const f=sheet.querySelector("input,select,button"); f && f.focus(); }
@@ -667,7 +941,7 @@ function catOptions(sel){
   if(sel && !list.some(c=>c.id===sel)) list.push(catOf(sel));
   return list.map(c=>'<option value="'+esc(c.id)+'"'+(c.id===sel?" selected":"")+'>'+esc(c.name)+'</option>').join("");
 }
-function entryModal(entryId, defaultDay){
+function entryModal(entryId, defaultDay, pre){
   if(!canAct()) return;
   const found=entryId? findEntry(entryId) : null;
   const isRun=found && found.e.end==null;
@@ -680,6 +954,7 @@ function entryModal(entryId, defaultDay){
     const base = prev ? prev.e.end : (date===todayKey()? Date.now()-30*MIN : dayStart(date)+9*H);
     const sb=Math.floor(base/(5*MIN))*5*MIN;
     st=hm(sb); en=hm(Math.min(sb+30*MIN, dayStart(date)+24*H-MIN)); cat=activeCats()[0]?.id||"other"; name="";
+    if(pre){ date=dayKey(pre.s); st=hm(pre.s); en=hm(pre.e); }   // 空き時間の「＋」から開いたとき
   }
   openModal(
     '<h3>'+(found?"記録を直す":"行動を追加する")+'</h3>'+
@@ -689,7 +964,6 @@ function entryModal(entryId, defaultDay){
     '<div class="grid2"><div class="field"><label for="f-st">開始</label><input id="f-st" type="time" value="'+st+'"></div>'+
     '<div class="field"><label for="f-en">終了</label><input id="f-en" type="time" value="'+en+'"></div></div>'+
     (isRun? '<p class="sub-note" style="margin-top:-4px">終了を空のままにすると、記録中のまま続きます。</p>' : '<p class="sub-note" style="margin-top:-4px">終了が開始より前なら、日付をまたいだものとして扱います。</p>')+
-    '<label class="chk"><input type="checkbox" id="f-side"'+(side?" checked":"")+'>ながら行動（メインの行動に重ねて記録）</label>'+
     '<p class="err" id="f-err" role="alert"></p>'+
     '<div class="sheet-actions">'+(found?'<button class="btn danger" id="f-del">削除</button>':'')+
     '<span class="right"><button class="btn ghost" id="f-cancel">やめる</button><button class="btn primary" id="f-save">保存</button></span></div>',
@@ -723,7 +997,7 @@ function entryModal(entryId, defaultDay){
         const touched=new Set();
         const id=found? found.e.id : newId();
         if(found){ const day=S.days[found.key]; if(day) day.entries=day.entries.filter(x=>x.id!==id); touched.add(found.key); }
-        const isSide=$("f-side").checked;
+        const isSide=side;   // 以前の「ながら行動」の記録だけ、そのまま残す
         if(t==null){ const other=isSide? currentSide() : current(); if(other){ other.e.end=Math.max(other.e.start+1000, s); touched.add(other.key); } }
         const k=dayKey(s);
         if(!S.days[k]) S.days[k]={entries:[]};
@@ -743,15 +1017,21 @@ function countByCat(){
 }
 function catsModal(addNew){
   if(!canAct()) return;
-  let list=S.settings.categories.map(c=>({id:c.id,name:c.name,color:c.color}));
+  let list=S.settings.categories.map(c=>({id:c.id,name:c.name,color:c.color,icon:iconOf(c)}));
   const removals=[]; // {id, to}
   const counts=countByCat();
-  let confirming=null;
+  let confirming=null, picking=null;
   const rows=()=>list.map((c,i)=>{
+    const ic=c.icon||guessIcon(c);
     let r='<div class="cat-edit">'+
+      '<button class="icon-pick" style="--c:'+esc(c.color)+'" data-i="'+i+'" data-f="icon" aria-expanded="'+(picking===i)+'" aria-label="アイコンを選ぶ（いま：'+esc(ICONS[ic].label)+'）" title="アイコンを選ぶ">'+iconSVG(ic)+'</button>'+
       '<input type="color" value="'+esc(c.color)+'" data-i="'+i+'" data-f="color" aria-label="色">'+
       '<input type="text" value="'+esc(c.name)+'" data-i="'+i+'" data-f="name" aria-label="カテゴリ名" placeholder="カテゴリ名">'+
       '<button class="btn danger del" data-i="'+i+'" data-f="del">削除</button></div>';
+    if(picking===i){
+      r+='<div class="icon-grid" role="group" aria-label="アイコン">'+CAT_ICONS.map(k=>
+        '<button data-f="seticon" data-i="'+i+'" data-k="'+k+'" aria-pressed="'+(k===ic)+'" style="--c:'+esc(c.color)+'">'+iconSVG(k)+'<small>'+esc(ICONS[k].label)+'</small></button>').join("")+'</div>';
+    }
     if(confirming===c.id){
       const n=counts[c.id]||0;
       const others=list.filter(o=>o.id!==c.id);
@@ -770,26 +1050,32 @@ function catsModal(addNew){
       const box=sheet.querySelector("#c-rows"), errEl=sheet.querySelector("#c-err");
       const draw=()=>{ box.innerHTML=rows(); };
       draw();
-      box.addEventListener("input",e=>{ const i=+e.target.dataset.i, f=e.target.dataset.f; if(f==="color"||f==="name") list[i][f]=e.target.value; });
+      box.addEventListener("input",e=>{
+        const i=+e.target.dataset.i, f=e.target.dataset.f;
+        if(f==="color"||f==="name") list[i][f]=e.target.value;
+        if(f==="color") box.querySelectorAll('[data-i="'+i+'"].icon-pick, .icon-grid [data-i="'+i+'"]').forEach(b=>b.style.setProperty("--c", e.target.value));
+      });
       box.addEventListener("click",e=>{
         const b=e.target.closest("button"); if(!b) return;
         const f=b.dataset.f, i=+b.dataset.i;
         errEl.textContent="";
+        if(f==="icon"){ picking = picking===i ? null : i; draw(); return; }
+        if(f==="seticon"){ list[i].icon=b.dataset.k; picking=null; draw(); box.querySelector('.icon-pick[data-i="'+i+'"]').focus(); return; }
         if(f==="del"){
           if(list.length<=1){ errEl.textContent="カテゴリは1つ以上必要です"; return; }
           const c=list[i];
-          if(!(counts[c.id]>0)){ list.splice(i,1); removals.push({id:c.id,to:null}); confirming=null; draw(); return; }
+          if(!(counts[c.id]>0)){ list.splice(i,1); removals.push({id:c.id,to:null}); confirming=null; picking=null; draw(); return; }
           confirming = confirming===c.id ? null : c.id; draw();
         }else if(f==="move"){
           const to=box.querySelector('select[data-f="to"]').value;
           const c=list[i];
           removals.push({id:c.id,to});
           counts[to]=(counts[to]||0)+(counts[c.id]||0); counts[c.id]=0;
-          list.splice(i,1); confirming=null; draw();
+          list.splice(i,1); confirming=null; picking=null; draw();
         }else if(f==="nomove"){ confirming=null; draw(); }
       });
       sheet.querySelector("#c-add").onclick=()=>{
-        list.push({id:"c"+newId(), name:"", color:"#6B7F99"}); draw();
+        list.push({id:"c"+newId(), name:"", color:"#6B7F99", icon:null}); draw();
         const ins=box.querySelectorAll('input[type="text"]'); ins[ins.length-1].focus();
       };
       sheet.querySelector("#c-cancel").onclick=closeModal;
@@ -798,7 +1084,7 @@ function catsModal(addNew){
         list=list.filter(c=>c.name.trim() || S.settings.categories.some(o=>o.id===c.id));
         if(list.some(c=>!c.name.trim())){ errEl.textContent="名前が空のカテゴリがあります"; return; }
         if(!list.length){ errEl.textContent="カテゴリは1つ以上必要です"; return; }
-        list.forEach(c=>{ c.name=c.name.trim(); });
+        list.forEach(c=>{ c.name=c.name.trim(); c.icon=c.icon||guessIcon(c); });   // 選んでいなければ名前から近いもの
         // move records of deleted categories
         const resolve=id=>{ let t=id, guard=0; while(guard++<50){ const r=removals.find(x=>x.id===t); if(!r||!r.to) break; t=r.to; } return t; };
         const touched=new Set();
@@ -827,50 +1113,22 @@ function catStartModal(catId){
   const c=catOf(catId);
   const rc=recentNames(catId,6);
   openModal(
-    '<h3 style="display:flex;align-items:center;gap:8px"><i class="dot" style="--c:'+esc(c.color)+'"></i>'+esc(c.name)+'で何をしますか</h3>'+
+    '<h3 class="sheet-title" style="--c:'+esc(c.color)+'"><span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+esc(c.name)+'で何をしますか</h3>'+
     '<div class="row"><input id="q-name" type="text" enterkeyhint="go" autocomplete="off" placeholder="例：'+esc(placeholderFor(c.id))+'" aria-label="行動の名前"><button class="btn primary" id="q-go" style="white-space:nowrap">開始</button></div>'+
     (rc.length ? '<p class="sub-note">最近の'+esc(c.name)+'</p><div class="chips" id="q-recent">'+rc.map((r,i)=>'<button class="chip" style="--c:'+esc(c.color)+'" data-i="'+i+'"><span>'+esc(r.name)+'</span></button>').join("")+'</div>'
       : '<p class="sub-note">名前を空のまま開始すると「'+esc(c.name)+'」として記録します。</p>')+
     '<div class="sheet-actions" style="margin-top:12px"><span class="right"><button class="btn ghost" id="q-cancel">やめる</button></span></div>',
     sheet=>{
       const $=id=>sheet.querySelector("#"+id);
-      const go=name=>{ const side=UI.sideMode; modalRoot.innerHTML=""; startAct(catId, name, {side}); };
+      const go=name=>{ modalRoot.innerHTML=""; startAct(catId, name); };
       $("q-go").onclick=()=>go($("q-name").value);
       $("q-name").addEventListener("keydown",e=>{ if(e.key==="Enter" && !e.isComposing){ e.preventDefault(); go($("q-name").value); } });
       const rec=$("q-recent"); if(rec) rec.onclick=e=>{ const b=e.target.closest("[data-i]"); if(!b) return; go(rc[+b.dataset.i].name); };
       $("q-cancel").onclick=closeModal;
-      try{ $("q-name").focus(); }catch(e){}
-    }, {top:true});
+      if(finePointer()) try{ $("q-name").focus(); }catch(e){}   // スマホではキーボードで候補が隠れないよう、自動では出さない
+    }, {bottom:true});
 }
 
-/* ---------- pin add ---------- */
-function pinAddModal(){
-  if(!canAct()) return;
-  const names=recentNames(null,30);
-  openModal(
-    '<h3>ピン留めを追加</h3>'+
-    '<div class="field"><label for="p-cat">カテゴリ</label><select id="p-cat">'+catOptions((activeCats()[0]||{}).id)+'</select></div>'+
-    '<div class="field"><label for="p-name">行動の名前</label><input id="p-name" type="text" autocomplete="off" placeholder="例：記事執筆"></div>'+
-    (names.length ? '<p class="sub-note" style="margin:-2px 0 6px">最近の行動から選ぶこともできます</p><div class="chips" id="p-recent" style="margin-bottom:12px">'+names.map((r,i)=>{ const c=catOf(r.cat); return '<button class="chip" style="--c:'+esc(c.color)+'" data-i="'+i+'"><i class="dot"></i><span>'+esc(r.name)+'</span></button>'; }).join("")+'</div>' : '')+
-    '<p class="sub-note">Siriでこの名前を話すと、このカテゴリで記録されます。</p>'+
-    '<p class="err" id="p-err" role="alert"></p>'+
-    '<div class="sheet-actions"><span class="right"><button class="btn ghost" id="p-cancel">やめる</button><button class="btn primary" id="p-save">追加</button></span></div>',
-    sheet=>{
-      const $=id=>sheet.querySelector("#"+id);
-      $("p-cancel").onclick=closeModal;
-      const rec=$("p-recent");
-      if(rec) rec.onclick=e=>{ const b=e.target.closest("[data-i]"); if(!b) return; const r=names[+b.dataset.i]; $("p-cat").value=r.cat; $("p-name").value=r.name; $("p-err").textContent=""; };
-      $("p-save").onclick=()=>{
-        const cat=$("p-cat").value, name=$("p-name").value.trim();
-        if(!name){ $("p-err").textContent="行動の名前を入れてください"; return; }
-        if(isPinned(cat,name)){ $("p-err").textContent="すでにピン留めされています"; return; }
-        modalRoot.innerHTML="";
-        togglePin(cat,name);
-      };
-    });
-}
-
-/* ---------- 接続の設定 ---------- */
 function renderSetup(){
   const c=Store.cfg||{};
   return '<section class="section setup">'+
@@ -879,7 +1137,8 @@ function renderSetup(){
     '<p class="sub-note">GAS のエディタで <b>showSetupLink</b> を実行すると出てくる「設定用リンク」をこの端末で開くと、自動で入ります。手で入れる場合は、ウェブアプリの URL と合言葉（token）を貼り付けてください。</p>'+
     '<div class="field"><label for="cfg-api">ウェブアプリの URL</label><input id="cfg-api" type="text" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="'+esc(c.api||"")+'"></div>'+
     '<div class="field"><label for="cfg-token">合言葉（token）</label><input id="cfg-token" type="text" autocomplete="off" value="'+esc(c.token||"")+'"></div>'+
-    '<button class="btn primary" data-action="cfg-save">つなぐ</button>'+
+    '<div class="row"><button class="btn primary" data-action="cfg-save">つなぐ</button>'+
+    (c.api && c.token ? '<button class="btn ghost" data-action="setup-cancel">やめる</button>' : '')+'</div>'+
   '</section>';
 }
 function saveSetupForm(){
@@ -903,9 +1162,9 @@ function shortcutModal(){
     {label:"声で記録（汎用）", sub:"最後に話した言葉をつなげる", url:apiLink({action:"voice", format:"text"})+"&text="},
     {label:"いま記録中のもの", sub:"Siriに読み上げてもらう・ウィジェット用", url:apiLink({action:"status", format:"text"})}
   ];
-  validPins().forEach(p=>items.push({label:p.name, sub:catOf(p.cat).name, url:apiLink({action:"voice", format:"text", text:p.name})}));
+  activeCats().forEach(c=>items.push({label:c.name, sub:"カテゴリ", url:apiLink({action:"voice", format:"text", text:c.name})}));
   items.push({label:"戻る", sub:"中断前の行動に戻る", url:apiLink({action:"voice", format:"text", text:"戻る"})});
-  items.push({label:"記録を止める", sub:"メインもながらも止める", url:apiLink({action:"voice", format:"text", text:"記録止めて"})});
+  items.push({label:"記録を止める", sub:"記録中の行動を止める", url:apiLink({action:"voice", format:"text", text:"記録止めて"})});
   openModal(
     '<h3>ショートカット用の URL</h3>'+
     '<p class="sub-note" style="margin-top:-8px">iPhone の「ショートカット」で「URLの内容を取得」に貼り付けると、アプリを開かずに記録できます。この URL には合言葉が入っているので、人に見せないでください。</p>'+
@@ -968,22 +1227,13 @@ function backupModal(){
 }
 
 /* ---------- csv ---------- */
-function exportCSV(){
-  const R=rangeInfo();
-  const rows=[["日付","開始","終了","分","カテゴリ","行動","種類"]];
-  const list=[];
-  for(const day of Object.values(S.days)) for(const e of day.entries) if(e.start>=R.a && e.start<R.b && e.end!=null) list.push(e);
-  list.sort((x,y)=>x.start-y.start).forEach(e=>rows.push([dayKey(e.start),hm(e.start),hm(e.end),String(Math.round((e.end-e.start)/MIN)),catOf(e.cat).name,e.name,e.side?"ながら":"メイン"]));
-  const csv="﻿"+rows.map(r=>r.map(v=>/[",\n]/.test(v)? '"'+v.replace(/"/g,'""')+'"' : v).join(",")).join("\r\n");
-  downloadFile("timelog_"+R.keys[0]+(R.keys.length>1?"_"+R.keys[R.keys.length-1]:"")+".csv", csv, "text/csv");
-}
 
 function openVoice(initial){
   if(!canAct()) return;
   const dict=initial? null : S.dict;
   let started=null;
   if(dict){ try{ started=dict.start(); }catch(e){ started=Promise.reject(e); } }
-  let text="", partial="", handled=false, mode=dict?"listen":"type", vcat=null, vside=false, timer=null;
+  let text="", partial="", handled=false, mode=dict?"listen":"type", vcat=null, timer=null;
   const subs=[];
   openModal(
     '<h3>話して記録</h3>'+
@@ -1027,15 +1277,12 @@ function openVoice(initial){
         if(r.kind==="none"){ showErr("聞き取れませんでした。もう一度話すか、入力してください"); if(mode!=="type") drawType(); return; }
         handled=true;
         if(r.kind==="stop"){ finish(); if(current()||currentSide()) stopAct(); else toast("記録中の行動はありません"); return; }
-        if(r.kind==="stopSide"){ finish(); if(currentSide()) stopSide(); else toast("ながら行動は記録していません"); return; }
         if(r.kind==="back"){
           const b=backTarget(current());
           if(!b){ handled=false; showErr("戻る先の行動がありません"); if(mode!=="type") drawType(); return; }
           finish(); startAct(b.cat,b.name); toast("「"+b.name+"」に戻りました"); return;
         }
-        const asSide=(r.side || UI.sideMode) && !!current();
-        if(r.confident){ finish(); startAct(r.cat,r.name,{side:asSide}); toast("「"+r.name+"」を"+(asSide?"ながら行動として":"")+"開始しました（"+catOf(r.cat).name+"）"); return; }
-        vside=asSide;
+        if(r.confident){ finish(); startAct(r.cat,r.name); toast("「"+r.name+"」を開始しました（"+catOf(r.cat).name+"）"); return; }
         handled=false; drawConfirm(r);
       };
       $("v-cancel").onclick=closeModal;
@@ -1044,7 +1291,7 @@ function openVoice(initial){
         if(mode==="confirm"){
           const nm=$("v-name").value.trim();
           if(!vcat) return showErr("カテゴリを選んでください");
-          handled=true; finish(); startAct(vcat, nm||catOf(vcat).name, {side:vside}); toast("「"+(nm||catOf(vcat).name)+"」を開始しました"); return;
+          handled=true; finish(); startAct(vcat, nm||catOf(vcat).name); toast("「"+(nm||catOf(vcat).name)+"」を開始しました"); return;
         }
         if(mode==="type"){ handleText($("v-text").value); return; }
         // listen mode: finish listening, then use what we have
@@ -1090,23 +1337,34 @@ function toast(msg){
 
 /* ---------- events ---------- */
 document.getElementById("app").addEventListener("click",e=>{
+  if(UI.paint && e.target.closest(".tl-track")) return;   // 塗る状態のときは、タイムラインを押しても開かない
+  const arc=e.target.closest("[data-arc]");
+  if(arc){   // 分析のグラフ：1 回目は行動と時刻を出す。円グラフでもう一度押すと「記録を直す」
+    const id=arc.dataset.arc;
+    if(UI.anSel===id && UI.range==="day"){ entryModal(id); return; }
+    UI.anSel=id; render(); return;
+  }
   const b=e.target.closest("button"); if(!b) return;
   const d=b.dataset;
-  if(d.tab){ UI.tab=d.tab; render(); window.scrollTo(0,0); return; }
-  if(d.startCat){ startAct(d.startCat, d.startName, {side:UI.sideMode}); return; }
-  if(d.pinCat){ togglePin(d.pinCat, d.pinName); return; }
-  if(d.unpinCat){ togglePin(d.unpinCat, d.unpinName); return; }
+  if(d.paint){ if(UI.fill){ fillWith(d.paint); return; } UI.paint = UI.paint===d.paint ? null : d.paint; render(); return; }
+  if(d.gapS){ entryModal(null, dayKey(+d.gapS), {s:+d.gapS, e:+d.gapE}); return; }
+  if(d.tab){ UI.tab=d.tab; UI.fill=null; UI.anSel=null; if(d.tab==="log"){ UI.logOffset=0; UI.scrollToNow=true; } render(); if(!UI.scrollToNow) window.scrollTo(0,0); return; }
+  if(d.goCat){ const cur=current(); if(cur && cur.e.cat===d.goCat) return; startAct(d.goCat, catOf(d.goCat).name); return; }
+  if(d.shift){ shiftStart(+d.shift); return; }
+  if(d.startCat){ const cur=current(); if(cur && cur.e.cat===d.startCat && cur.e.name===d.startName) return; startAct(d.startCat, d.startName); return; }
   if(d.cat && !document.documentElement.classList.contains("is-mini")){ catStartModal(d.cat); return; }
   if(d.cat){ UI.selCat = UI.selCat===d.cat ? null : d.cat; render(); const n=document.getElementById("nameInput"); if(n && window.matchMedia("(pointer:fine)").matches) n.focus(); return; }
   if(d.edit){ entryModal(d.edit); return; }
-  if(d.range){ UI.range=d.range; UI.dayOffset=0; render(); return; }
+  if(d.range){ UI.range=d.range; UI.anOffset=0; UI.anSel=null; render(); return; }
+  if(d.fillS){ goFill(+d.fillS, +d.fillE); return; }
   switch(d.action){
-    case "start": { const n=document.getElementById("nameInput"), m=document.getElementById("miniCat"); startAct(m? m.value : UI.selCat, n? n.value : "", {side:UI.sideMode}); break; }
-    case "side-on": UI.sideMode=true; render(); break;
-    case "side-off": UI.sideMode=false; render(); break;
-    case "side-mode": UI.sideMode=!UI.sideMode; render(); break;
-    case "stop-side": stopSide(); break;
-    case "pin-edit": UI.pinEdit=!UI.pinEdit; render(); break;
+    case "start": { const n=document.getElementById("nameInput"), m=document.getElementById("miniCat"); startAct(m? m.value : UI.selCat, n? n.value : ""); break; }
+    case "settings": UI.tab="set"; render(); window.scrollTo(0,0); break;
+    case "log-prev": UI.logOffset++; UI.fill=null; render(); window.scrollTo(0,0); break;
+    case "log-next": if(UI.logOffset>0){ UI.logOffset--; UI.fill=null; UI.scrollToNow=UI.logOffset===0; render(); if(!UI.scrollToNow) window.scrollTo(0,0); } break;
+    case "paint-off": UI.paint=null; render(); break;
+    case "paint-undo": undoPaint(); break;
+    case "setup-cancel": S.mode="cloud"; render(); Store.fetchAll(); break;
     case "shortcuts": shortcutModal(); break;
     case "backup": backupModal(); break;
     case "setup": S.mode="setup"; render(); window.scrollTo(0,0); break;
@@ -1119,14 +1377,18 @@ document.getElementById("app").addEventListener("click",e=>{
     case "cat-add": catsModal(true); break;
     case "voice": openVoice(); break;
     case "add": entryModal(null, d.day); break;
-    case "prev": UI.dayOffset++; render(); break;
-    case "next": if(UI.dayOffset>0){ UI.dayOffset--; render(); } break;
-    case "csv": exportCSV(); break;
-    case "pin-add": pinAddModal(); break;
+    case "prev": UI.anOffset++; UI.anSel=null; render(); break;
+    case "next": if(UI.anOffset>0){ UI.anOffset--; UI.anSel=null; render(); } break;
+    case "fill-off": UI.fill=null; render(); break;
   }
 });
+// なぞって塗る（指でもマウスでも同じ Pointer Events で受ける）
+document.getElementById("app").addEventListener("pointerdown",e=>{ if(UI.paint && e.target.closest(".tl-track")) paintStart(e); });
+window.addEventListener("pointermove",paintMove,{passive:false});
+window.addEventListener("pointerup",paintEnd);
+window.addEventListener("pointercancel",()=>{ if(!Paint.on) return; Paint.on=false; cancelAnimationFrame(Paint.raf); const el=document.getElementById("tlPaint"); if(el) el.hidden=true; if(Paint.pendingRender){ Paint.pendingRender=false; render(); } });
 document.getElementById("app").addEventListener("keydown",e=>{
-  if(e.target.id==="nameInput" && e.key==="Enter" && !e.isComposing){ e.preventDefault(); const m=document.getElementById("miniCat"); startAct(m? m.value : UI.selCat, e.target.value, {side:UI.sideMode}); }
+  if(e.target.id==="nameInput" && e.key==="Enter" && !e.isComposing){ e.preventDefault(); const m=document.getElementById("miniCat"); startAct(m? m.value : UI.selCat, e.target.value); }
 });
 document.getElementById("app").addEventListener("change",e=>{ if(e.target.id==="miniCat") UI.selCat=e.target.value; });
 

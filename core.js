@@ -9,9 +9,11 @@
  *
  * データはグローバル変数 S に入っています。
  *   S.days     = { "2026-12-13": { entries: [ 記録, ... ] }, ... }   （開始日ごとにまとめたもの）
- *   S.settings = { categories: [ {id,name,color}, ... ], pins: [ {cat,name}, ... ] }
+ *   S.settings = { categories: [ {id,name,color,icon?}, ... ], pins: [ {cat,name}, ... ] }
+ *     icon は CAT_ICONS のどれか（なければ画面が名前から近いものを選んで表示する）
  * 記録（entry）の形：
- *   { id, cat, name, start(ミリ秒), end(ミリ秒 or null=記録中), side(ながら行動なら true) }
+ *   { id, cat, name, start(ミリ秒), end(ミリ秒 or null=記録中), side? }
+ *     side は以前の「ながら行動」の記録だけに付いている（新しくは作らない。古い記録を壊さないため残している）
  *
  * GAS でも読み込めるよう、トップレベルは var と function だけで書いています。
  */
@@ -19,17 +21,20 @@
 var H = 3600000, MIN = 60000;
 
 var DEFAULT_CATS = [
-  {id:"dx",name:"DX業務",color:"#3B6FB6"},
-  {id:"ca",name:"CA業務",color:"#2A9187"},
-  {id:"om",name:"オウンドメディア",color:"#D2672E"},
-  {id:"side",name:"副業",color:"#8B5CC0"},
-  {id:"study",name:"自己学習",color:"#4E9A3A"},
-  {id:"meal",name:"食事・休憩",color:"#D9A520"},
-  {id:"home",name:"家事・身支度",color:"#C2507A"},
-  {id:"move",name:"移動",color:"#7C8A99"},
-  {id:"fun",name:"趣味・娯楽",color:"#4FA3D1"},
-  {id:"other",name:"その他",color:"#A0896B"}
+  {id:"dx",name:"DX業務",color:"#3B6FB6",icon:"pc"},
+  {id:"ca",name:"CA業務",color:"#2A9187",icon:"people"},
+  {id:"om",name:"オウンドメディア",color:"#D2672E",icon:"book"},
+  {id:"side",name:"副業",color:"#8B5CC0",icon:"money"},
+  {id:"study",name:"自己学習",color:"#4E9A3A",icon:"study"},
+  {id:"meal",name:"食事・休憩",color:"#D9A520",icon:"meal"},
+  {id:"home",name:"家事・身支度",color:"#C2507A",icon:"home"},
+  {id:"move",name:"移動",color:"#7C8A99",icon:"move"},
+  {id:"fun",name:"趣味・娯楽",color:"#4FA3D1",icon:"game"},
+  {id:"other",name:"その他",color:"#A0896B",icon:"other"}
 ];
+
+/** カテゴリに付けられるアイコンの名前（絵は app.js の ICONS にある） */
+var CAT_ICONS = ["work","pc","book","meal","coffee","home","move","sleep","sport","shop","study","people","bath","smoke","toilet","game","music","phone","money","other"];
 
 var S = { days:{}, settings:{ categories: DEFAULT_CATS.map(function(c){ return Object.assign({}, c); }), pins:[] } };
 
@@ -68,7 +73,11 @@ function allEntries(){
 function cleanSettings(s){
   s=s||{};
   return {
-    categories: Array.isArray(s.categories) && s.categories.length ? s.categories.map(function(c){ return {id:String(c.id), name:String(c.name), color:String(c.color||"#9AA4B0")}; }) : DEFAULT_CATS.map(function(c){ return Object.assign({}, c); }),
+    categories: Array.isArray(s.categories) && s.categories.length ? s.categories.map(function(c){
+      var o={id:String(c.id), name:String(c.name), color:String(c.color||"#9AA4B0")};
+      if(c.icon && CAT_ICONS.indexOf(String(c.icon))>=0) o.icon=String(c.icon);   // 知らないアイコン名は捨てる
+      return o;
+    }) : DEFAULT_CATS.map(function(c){ return Object.assign({}, c); }),
     pins: Array.isArray(s.pins) ? s.pins.map(function(p){ return {cat:String(p.cat), name:String(p.name)}; }) : []
   };
 }
@@ -139,10 +148,34 @@ function backAt(t){
   if(catOf(prev.cat).gone) return null;
   return prev;
 }
+/**
+ * 時刻 a〜b を、この行動で「塗る」（記録タブのなぞって塗る）。
+ * 重なったメインの記録は、新しく塗ったほうに置き換える：
+ *   ・範囲にすっぽり入る記録 → 消す
+ *   ・はみ出している記録 → 範囲の外側だけ残す（短くする）
+ *   ・真ん中を塗られた記録 → 前と後ろの 2 つに分ける（後ろは新しい id）
+ *   ・記録中（end が null）の記録 → 後ろ側の続きを記録中のまま残す
+ * ながら行動（side）には触らない。塗った記録を返す（a>=b なら null）。
+ */
+function paintRange(cat, name, a, b){
+  a=Number(a); b=Number(b);
+  if(!isFinite(a) || !isFinite(b) || a>=b || !cat) return null;
+  var out=[];
+  allEntries().forEach(function(e){
+    var E=(e.end==null)? Infinity : e.end;
+    if(e.side || E<=a || e.start>=b){ out.push(e); return; }
+    if(e.start<a) out.push(Object.assign({}, e, {end:a}));                       // 前側が残る
+    if(E>b) out.push(Object.assign({}, e, {id:(e.start<a ? newId() : e.id), start:b}));   // 後ろ側が残る（記録中ならそのまま記録中）
+  });
+  var ent={id:newId(), cat:String(cat), name:(String(name||"")).trim()||catOf(cat).name, start:a, end:b};
+  out.push(ent);
+  setEntries(out);
+  return ent;
+}
 /** カテゴリが分からないときの置き場所。作ったら S.settingsDirty が true になる */
 function ensureUnsorted(){
   if(!S.settings.categories.some(function(c){ return c.id==="unsorted"; })){
-    S.settings={categories:S.settings.categories.concat([{id:"unsorted", name:"未分類", color:"#9AA4B0"}]), pins:S.settings.pins||[]};
+    S.settings={categories:S.settings.categories.concat([{id:"unsorted", name:"未分類", color:"#9AA4B0", icon:"other"}]), pins:S.settings.pins||[]};
     S.settingsDirty=true;
   }
   return "unsorted";
@@ -183,8 +216,8 @@ function catTokens(c){
 function kn(s){ return String(s).toUpperCase().replace(/[ァ-ヶ]/g,function(c){ return String.fromCharCode(c.charCodeAt(0)-0x60); }).replace(/煙草/g,"たばこ"); }
 
 /**
- * 「今からAI調査やります」→ {cat:"dx", name:"AI調査", confident:true, side:false}
- * 「記録止めて」→ {kind:"stop"} / 「戻る」→ {kind:"back"} / 「ながら終わり」→ {kind:"stopSide"}
+ * 「今からAI調査やります」→ {cat:"dx", name:"AI調査", confident:true}
+ * 「記録止めて」→ {kind:"stop"} / 「戻る」→ {kind:"back"}
  */
 function parseVoice(raw){
   var t=String(raw||"").replace(/[\s　。、，,．.！!？?「」『』]/g,"");
@@ -193,10 +226,6 @@ function parseVoice(raw){
   if(/^(戻る|もどる|戻り|もどり|戻って|もどって)/.test(t)) return {kind:"back"};
   t=t.replace(/^(じゃあ|じゃ|では|よし|えっと|えーと|えー|はい|さて)/,"");
   t=t.replace(/^(今から|いまから|これから|ここから|今日は|次は|次に|つぎは|今)/,"");
-  if(/^ながら(を|の)?(止め|とめ|終わ|おわ|終了|ストップ)/.test(t)) return {kind:"stopSide"};
-  var side=false;
-  if(/^ながら(で|に)?/.test(t)){ side=true; t=t.replace(/^ながら(で|に)?/,""); }
-  else if(/ながら(で)?$/.test(t)){ side=true; t=t.replace(/ながら(で)?$/,""); }
   var SUF=/(を|に|の|は|で)?(やっていきます|やっていく|やります|やる|します|する|しよう|しましょう|始めます|はじめます|始める|はじめる|開始します|開始|行ってきます|いってきます|行きます|いきます|行く|入ります|はいります|取ります|とります|戻ります|もどります|戻る|もどる|取りかかります|とりかかります|やってきます|してきます|してくる|食べます|たべます|食べる|吸います|すいます|吸ってきます|すってきます)$/;
   for(var k=0;k<2;k++) t=t.replace(SUF,"");
   t=t.replace(/(を|に|の|は|で)$/,"");
@@ -213,10 +242,10 @@ function parseVoice(raw){
     if(N===T){ best={cat:kk.cat,name:kk.name,score:1e9}; break; }
     if(N.length>=2 && T.indexOf(N)>=0 && (!best || N.length>best.score)) best={cat:kk.cat,name:kk.name,score:N.length};
   }
-  if(best && (best.score===1e9 || best.score>=T.length*0.5)) return {cat:best.cat,name:best.name,confident:true,side:side};
+  if(best && (best.score===1e9 || best.score>=T.length*0.5)) return {cat:best.cat,name:best.name,confident:true};
   if(T.length>=2){
     var pre=known.filter(function(x){ return kn(x.name).indexOf(T)===0; });
-    if(pre.length===1) return {cat:pre[0].cat,name:pre[0].name,confident:true,side:side};
+    if(pre.length===1) return {cat:pre[0].cat,name:pre[0].name,confident:true};
   }
   // カテゴリを表す言葉から探す
   var hit=null;
@@ -226,12 +255,12 @@ function parseVoice(raw){
     tk.act.forEach(function(w){ var W=kn(w); if(T.indexOf(W)>=0 && (!hit || W.length>hit.w.length)) hit={c:c,w:W,type:"act"}; });
   });
   if(hit){
-    if(hit.type==="act") return {cat:hit.c.id,name:t,confident:true,side:side};
+    if(hit.type==="act") return {cat:hit.c.id,name:t,confident:true};
     var p=T.indexOf(hit.w);
     var rest=(t.slice(0,p)+t.slice(p+hit.w.length)).replace(/^(の|で|を|は|、)+/,"").replace(/(の|で|を|は)+$/,"");
-    return {cat:hit.c.id,name:rest||hit.c.name,confident:true,side:side};
+    return {cat:hit.c.id,name:rest||hit.c.name,confident:true};
   }
-  return {cat:best?best.cat:null,name:t,confident:false,side:side};
+  return {cat:best?best.cat:null,name:t,confident:false};
 }
 
 /**
@@ -250,12 +279,6 @@ function runVoice(text, t){
     endSpanningAt(t, false, touched); endSpanningAt(t, true, touched);
     return out(true, "stop", "「"+(m? m.e.name : sd.e.name)+"」を止めました");
   }
-  if(r.kind==="stopSide"){
-    var s2=entriesOf(true).filter(function(x){ return x.e.start<t && (x.e.end==null || x.e.end>t); })[0];
-    if(!s2) return out(false, "stopSide", "ながら行動は記録していません");
-    endSpanningAt(t, true, touched);
-    return out(true, "stopSide", "ながら行動「"+s2.e.name+"」を終えました");
-  }
   if(r.kind==="back"){
     var b=backAt(t);
     if(!b) return out(false, "back", "戻る先の行動がありません");
@@ -264,10 +287,9 @@ function runVoice(text, t){
   }
   var cat=r.cat, unsorted=false;
   if(!r.confident || !cat || catOf(cat).gone){ cat=ensureUnsorted(); unsorted=true; }
-  var side=!!r.side && !!mainAt(t);
-  var ent=insertAt(cat, r.name, t, side, touched);
+  var ent=insertAt(cat, r.name, t, false, touched);
   if(unsorted) return out(true, "start", "「"+ent.name+"」を未分類で始めました。あとでカテゴリを選んでください");
-  return out(true, "start", (side? "ながら行動として" : "")+"「"+ent.name+"」を始めました（"+catOf(cat).name+"）");
+  return out(true, "start", "「"+ent.name+"」を始めました（"+catOf(cat).name+"）");
 }
 
 /** いま記録中のもの（ロック画面のウィジェット用） */
@@ -286,5 +308,5 @@ function statusText(now){
 
 // Node（テスト）から読み込めるようにするための出口。ブラウザと GAS では何もしない
 if(typeof module!=="undefined" && module.exports){
-  module.exports={ get S(){ return S; }, setEntries:setEntries, allEntries:allEntries, cleanSettings:cleanSettings, parseVoice:parseVoice, runVoice:runVoice, statusInfo:statusInfo, statusText:statusText, normalizeOpen:normalizeOpen, current:current, currentSide:currentSide, dayKey:dayKey };
+  module.exports={ get S(){ return S; }, setEntries:setEntries, allEntries:allEntries, cleanSettings:cleanSettings, parseVoice:parseVoice, runVoice:runVoice, statusInfo:statusInfo, statusText:statusText, normalizeOpen:normalizeOpen, paintRange:paintRange, current:current, currentSide:currentSide, dayKey:dayKey };
 }
