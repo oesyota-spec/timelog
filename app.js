@@ -475,26 +475,27 @@ function renderHome(){
   return h;
 }
 
-/* ---------- ホームのタイルの並べ替え（長押し、または マウスで引っぱる） ---------- */
-const Drag={on:false, wait:null, tile:null, ghost:null, x0:0, y0:0, dx:0, dy:0, id:null, dropAt:0};
+/* ---------- ホームのタイルの並べ替え ----------
+   指：長押し（0.4 秒）してから動かす。iPhone でも確実に動くよう、タッチの合図（touchstart など）で受け取る
+   マウス：少し引っぱると動かせる（pointer の合図で受け取る） */
+const Drag={on:false, wait:null, cat:null, ghost:null, x0:0, y0:0, dx:0, dy:0, kind:null, dropAt:0};
+function dragTile(){ return Drag.cat ? document.querySelector('.home-tiles .tile[data-go-cat="'+CSS.escape(Drag.cat)+'"]') : null; }
 function dragReset(){
   clearTimeout(Drag.wait); Drag.wait=null;
   if(Drag.ghost) Drag.ghost.remove();
-  if(Drag.tile) Drag.tile.classList.remove("drag-src");
+  document.querySelectorAll(".home-tiles .drag-src,.home-tiles .drag-hold").forEach(t=>t.classList.remove("drag-src","drag-hold"));
   document.documentElement.classList.remove("tile-dragging");
-  Drag.on=false; Drag.tile=null; Drag.ghost=null; Drag.id=null;
+  Drag.on=false; Drag.cat=null; Drag.ghost=null; Drag.kind=null;
 }
-function dragDown(e){
-  const t=e.target.closest(".home-tiles .tile[data-go-cat]");
-  if(!t || (e.pointerType==="mouse" && e.button!==0) || !canAct()) return;
+function dragPrepare(t, x, y, kind){
   dragReset();
-  Drag.tile=t; Drag.id=e.pointerId; Drag.x0=e.clientX; Drag.y0=e.clientY;
-  // 指は長押し（0.4 秒）で動かせるようになる。マウスは、少し動かしただけで始まる
-  Drag.wait=setTimeout(()=>dragBegin(Drag.x0, Drag.y0), e.pointerType==="mouse" ? 99999 : 400);
+  Drag.cat=t.dataset.goCat; Drag.x0=x; Drag.y0=y; Drag.kind=kind;
+  if(kind==="touch"){ t.classList.add("drag-hold"); Drag.wait=setTimeout(()=>dragBegin(Drag.x0, Drag.y0), 400); }
 }
 function dragBegin(x, y){
-  const t=Drag.tile; if(!t) return;
   clearTimeout(Drag.wait); Drag.wait=null;
+  const t=dragTile(); if(!t){ dragReset(); return; }   // 待っている間に描き直されても、カテゴリで探し直す
+  t.classList.remove("drag-hold");
   const r=t.getBoundingClientRect();
   Drag.dx=Drag.x0-r.left; Drag.dy=Drag.y0-r.top;
   const g=t.cloneNode(true); g.classList.add("tile-ghost"); g.removeAttribute("data-go-cat");
@@ -506,26 +507,16 @@ function dragBegin(x, y){
   dragMoveTo(x, y);
 }
 function dragMoveTo(x, y){
+  const t=dragTile(); if(!t || !Drag.ghost) return;
   Drag.ghost.style.transform="translate("+(x-Drag.dx)+"px,"+(y-Drag.dy)+"px) scale(1.06)";
   const over=document.elementFromPoint(x, y), to=over && over.closest(".home-tiles .tile[data-go-cat]");
-  if(!to || to===Drag.tile) return;
+  if(!to || to===t) return;
   const box=to.parentNode, list=[...box.children];
   // 後ろへ動かすときは相手の後ろ、前へ動かすときは相手の前に入れる
-  if(list.indexOf(to) > list.indexOf(Drag.tile)) box.insertBefore(Drag.tile, to.nextSibling); else box.insertBefore(Drag.tile, to);
+  if(list.indexOf(to) > list.indexOf(t)) box.insertBefore(t, to.nextSibling); else box.insertBefore(t, to);
 }
-function dragMove(e){
-  if(!Drag.tile || e.pointerId!==Drag.id) return;
-  if(!Drag.on){
-    const far=Math.hypot(e.clientX-Drag.x0, e.clientY-Drag.y0);
-    if(e.pointerType==="mouse"){ if(far>6) dragBegin(e.clientX, e.clientY); }
-    else if(far>10) dragReset();   // 長押しの前に指が動いたら、ふつうのスクロール
-    return;
-  }
-  e.preventDefault();
-  dragMoveTo(e.clientX, e.clientY);
-}
-function dragUp(e){
-  if(!Drag.tile || (e && e.pointerId!==Drag.id)) return;
+/** 動かしたあと：並べ替えた順で保存する */
+function dragDrop(){
   if(!Drag.on){ dragReset(); return; }
   const order=[...document.querySelectorAll(".home-tiles .tile[data-go-cat]")].map(b=>b.dataset.goCat);
   dragReset();
@@ -540,6 +531,35 @@ function dragUp(e){
   commit(new Set());
   toast("並び順を保存しました");
 }
+// 指（タッチ）
+function dragTouchStart(e){
+  const t=e.target.closest(".home-tiles .tile[data-go-cat]");
+  if(!t || e.touches.length!==1 || !canAct()) { if(Drag.cat) dragReset(); return; }
+  dragPrepare(t, e.touches[0].clientX, e.touches[0].clientY, "touch");
+}
+function dragTouchMove(e){
+  if(Drag.kind!=="touch") return;
+  const p=e.touches[0]; if(!p) return;
+  if(!Drag.on){ if(Math.hypot(p.clientX-Drag.x0, p.clientY-Drag.y0)>10) dragReset(); return; }   // 長押しの前に指が動いたら、ふつうのスクロール
+  e.preventDefault();   // 並べ替えている間は、画面をスクロールさせない
+  dragMoveTo(p.clientX, p.clientY);
+}
+function dragTouchEnd(e){
+  if(Drag.kind!=="touch") return;
+  if(Drag.on){ e.preventDefault(); dragDrop(); } else dragReset();
+}
+// マウス
+function dragMouseDown(e){
+  if(e.pointerType!=="mouse" || e.button!==0 || !canAct()) return;
+  const t=e.target.closest(".home-tiles .tile[data-go-cat]"); if(!t) return;
+  dragPrepare(t, e.clientX, e.clientY, "mouse");
+}
+function dragMouseMove(e){
+  if(Drag.kind!=="mouse" || e.pointerType!=="mouse") return;
+  if(!Drag.on){ if(Math.hypot(e.clientX-Drag.x0, e.clientY-Drag.y0)>6) dragBegin(e.clientX, e.clientY); return; }
+  e.preventDefault(); dragMoveTo(e.clientX, e.clientY);
+}
+function dragMouseUp(e){ if(Drag.kind==="mouse" && e.pointerType==="mouse") dragDrop(); }
 /* ---------- 記録（なぞって塗るタイムライン） ---------- */
 const HOUR_PX=56;   // 1 時間の高さ
 function recordRange(){
@@ -1452,12 +1472,13 @@ document.getElementById("app").addEventListener("click",e=>{
 // なぞって塗る（指でもマウスでも同じ Pointer Events で受ける）
 document.getElementById("app").addEventListener("pointerdown",e=>{ if(UI.paint && e.target.closest(".tl-track")) paintStart(e); });
 window.addEventListener("pointermove",paintMove,{passive:false});
-document.getElementById("app").addEventListener("pointerdown",dragDown);
-window.addEventListener("pointermove",dragMove,{passive:false});
-window.addEventListener("pointerup",dragUp);
-window.addEventListener("pointercancel",e=>{ if(Drag.on) dragUp(e); else dragReset(); });
-// 並べ替えている間は、画面がスクロールしないようにする
-window.addEventListener("touchmove",e=>{ if(Drag.on) e.preventDefault(); },{passive:false});
+document.getElementById("app").addEventListener("touchstart",dragTouchStart,{passive:true});
+document.addEventListener("touchmove",dragTouchMove,{passive:false});
+document.addEventListener("touchend",dragTouchEnd,{passive:false});
+document.addEventListener("touchcancel",()=>{ if(Drag.kind==="touch") dragReset(); });
+document.getElementById("app").addEventListener("pointerdown",dragMouseDown);
+window.addEventListener("pointermove",dragMouseMove,{passive:false});
+window.addEventListener("pointerup",dragMouseUp);
 document.getElementById("app").addEventListener("contextmenu",e=>{ if(e.target.closest(".home-tiles .tile")) e.preventDefault(); });
 window.addEventListener("pointerup",paintEnd);
 window.addEventListener("pointercancel",()=>{ if(!Paint.on) return; Paint.on=false; cancelAnimationFrame(Paint.raf); const el=document.getElementById("tlPaint"); if(el) el.hidden=true; if(Paint.pendingRender){ Paint.pendingRender=false; render(); } });
