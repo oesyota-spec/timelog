@@ -1,0 +1,5 @@
+# GAS に送るのは core.js / api.js / appsscript.json の3つだけ
+**/**
+!core.js
+!api.js
+!appsscript.json

@@ -1,0 +1,11 @@
+{
+  "name": "timelog",
+  "private": true,
+  "description": "タイムログ（GitHub Pages ＋ Google Apps Script）",
+  "scripts": {
+    "test": "node tests/run.js",
+    "serve": "npx --yes http-server -c-1 -p 8080 .",
+    "push": "npx --yes @google/clasp push",
+    "deploy": "npx --yes @google/clasp deploy --deploymentId \"$DEPLOYMENT_ID\" --description update"
+  }
+}

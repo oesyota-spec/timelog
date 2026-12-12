@@ -1,0 +1,10 @@
+.DS_Store
+node_modules/
+# clasp のログイン情報（絶対に公開しない）
+.clasprc.json
+# 自分の記録（バックアップ）は公開しない
+private/
+*.backup.json
+timelog-backup-*.json
+# GAS のスクリプト ID（公開する必要がないので上げない）
+.clasp.json
