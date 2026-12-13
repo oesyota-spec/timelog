@@ -457,7 +457,28 @@ function renderHome(){
   ).join("")+
     '<button class="tile tile-add" data-action="cats"><span class="tile-ic">＋</span><span class="tile-name">追加・編集</span></button></div>'+
     '<p class="sub-note tiles-hint">タイルを長押しして動かすと、並べ替えられます</p>';
+  h+=todayListHTML();
   return h;
+}
+/** ホームの下：今日の記録（新しい順）。行を押すと「記録を直す」が開く */
+function todayListHTML(){
+  const a=dayStart(todayKey()), now=Date.now();
+  const items=clip(a, a+24*H).slice().reverse();
+  const total=items.reduce((x,i)=>x+(i.t-i.s),0);
+  let h='<section class="section today-log"><h2 class="h2">今日の記録<small>合計 '+esc(fmtDur(total))+'</small></h2>';
+  if(!items.length) return h+'<div class="empty">今日の記録はまだありません</div></section>';
+  h+='<div class="tlist">'+items.map(i=>{
+    const e=i.e, c=catOf(e.cat), run=e.end==null;
+    const from=e.start<a ? "前日 "+hm(e.start) : hm(e.start);
+    return '<button class="tlist-row'+(run?" run":"")+'" style="--c:'+esc(c.color)+'" data-edit="'+esc(e.id)+'" aria-label="'+esc(e.name+" "+from+"から、直す")+'">'+
+      '<span class="tile-ic sm">'+iconSVG(iconOf(c))+'</span>'+
+      '<span class="tlist-body"><b>'+esc(e.name)+'</b>'+(e.name!==c.name?'<small>'+esc(c.name)+'</small>':'')+'</span>'+
+      '<span class="tlist-time num"><span>'+esc(from)+'〜'+(run?'<em>記録中</em>':hm(e.end))+'</span>'+
+        '<small'+(run?' data-live-dur="'+e.start+'"':'')+'>'+esc(fmtShort((run?now:e.end)-e.start))+'</small></span>'+
+      '<span class="tlist-go" aria-hidden="true">›</span></button>';
+  }).join("")+'</div>';
+  h+='<div class="tile-foot"><button class="pill-btn" data-action="add-today">＋ 記録を足す</button></div>';
+  return h+'</section>';
 }
 
 /* ---------- ホームのタイルの並べ替え ----------
@@ -1426,6 +1447,7 @@ document.getElementById("app").addEventListener("click",e=>{
     case "add": entryModal(null, d.day); break;
     case "prev": UI.anOffset++; UI.anSel=null; render(); break;
     case "next": if(UI.anOffset>0){ UI.anOffset--; UI.anSel=null; render(); } break;
+    case "add-today": entryModal(null, todayKey()); break;
     case "fill-off": UI.fill=null; render(); break;
   }
 });

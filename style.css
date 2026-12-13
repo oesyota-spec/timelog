@@ -534,3 +534,20 @@ html.on-log .toast{bottom:calc(200px + env(safe-area-inset-bottom,0px))}
 html.tile-dragging,html.tile-dragging *{cursor:grabbing !important}
 html.tile-dragging .home-tiles .tile:not(.drag-src){transition:transform .12s}
 .v-heard{margin:4px 0 10px;font-size:16px;font-weight:700;text-align:center}
+
+/* ===== ホームの「今日の記録」 ===== */
+.today-log{margin-top:22px}
+.tlist{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.tlist-row{display:flex;align-items:center;gap:11px;width:100%;padding:11px 12px 11px 14px;border:0;border-bottom:1px solid var(--line);
+  background:transparent;color:var(--ink);text-align:left;font:inherit;cursor:pointer;box-shadow:inset 4px 0 0 var(--c)}
+.tlist-row:last-child{border-bottom:0}
+.tlist-row:hover{background:color-mix(in srgb,var(--c) 7%,var(--surface))}
+.tlist-row:active{background:color-mix(in srgb,var(--c) 12%,var(--surface))}
+.tlist-row.run{background:color-mix(in srgb,var(--c) 9%,var(--surface))}
+.tlist-body{flex:1;min-width:0;display:flex;flex-direction:column}
+.tlist-body b{font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tlist-body small{font-size:12px;color:var(--sub)}
+.tlist-time{display:flex;flex-direction:column;align-items:flex-end;font-size:13px;white-space:nowrap}
+.tlist-time em{font-style:normal;color:var(--accent);font-weight:700}
+.tlist-time small{font-size:12px;color:var(--sub)}
+.tlist-go{color:var(--sub);font-size:20px;line-height:1;margin-left:2px}
