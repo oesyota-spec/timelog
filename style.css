@@ -459,7 +459,9 @@ html.on-log .toast{bottom:calc(200px + env(safe-area-inset-bottom,0px))}
   border-top:1px solid var(--line)}
 .paintbar-head{max-width:560px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;padding:6px 16px 0;font-size:12.5px;color:var(--sub)}
 .icon-x{border:0;background:none;font-size:20px;line-height:1;color:var(--sub);cursor:pointer;padding:2px 4px}
-.paintbar-row{max-width:560px;margin:0 auto;display:flex;gap:8px;overflow-x:auto;padding:8px 16px 9px;scrollbar-width:none}
+.paintbar-main{max-width:560px;margin:0 auto;display:flex;align-items:center;padding-left:12px}
+.paint-list-btn{flex:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+.paintbar-row{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;padding:8px 16px 9px 8px;scrollbar-width:none;position:relative}
 .paintbar-row::-webkit-scrollbar{display:none}
 .paint-chip{flex:none;display:inline-flex;align-items:center;gap:6px;border:0;border-radius:999px;padding:8px 14px;font-size:13.5px;font-weight:700;cursor:pointer;
   background:color-mix(in srgb,var(--c) 18%,var(--surface));color:var(--ink)}

@@ -364,6 +364,8 @@ function render(){
   }
   app.innerHTML = '<main>'+body+footer()+'</main>'+(ready ? shiftBarHTML()+undoBarHTML()+(UI.tab==="log" ? paintBarHTML() : '')+tabBar() : '');
   restoreInput(keep);
+  { const on=app.querySelector('.paint-chip[aria-pressed="true"]'), row=on && on.parentElement;   // 選択中の色が見える位置に
+    if(row) row.scrollLeft=Math.max(0, on.offsetLeft-row.offsetLeft-16); }
   if(UI.scrollToFill){ UI.scrollToFill=false; UI.scrollToNow=false; const f=document.getElementById("tlFill"); if(f) f.scrollIntoView({block:"center"}); }
   if(UI.scrollToNow){ UI.scrollToNow=false; const n=document.getElementById("tlNow"); if(n) n.scrollIntoView({block:"center"}); else window.scrollTo(0,0); }
   setTimeout(maybeHashVoice,0);
@@ -649,9 +651,30 @@ function paintBarHTML(){
   return '<div class="paintbar">'+
     (UI.fill ? '<div class="paintbar-head fill"><span>'+esc(hm(UI.fill.s)+"〜"+hm(UI.fill.e))+' を塗る色を選んでください</span><button class="icon-x" data-action="fill-off" aria-label="やめる">×</button></div>'
       : sel ? '<div class="paintbar-head"><span>タイムラインをなぞって塗る</span><button class="icon-x" data-action="paint-off" aria-label="塗るのをやめる">×</button></div>' : '')+
+    '<div class="paintbar-main"><button class="paint-list-btn" data-action="paint-list" aria-label="カテゴリを一覧で見る">☰ 一覧</button>'+
     '<div class="paintbar-row" role="group" aria-label="塗る色">'+activeCats().map(c=>
       '<button class="paint-chip" style="--c:'+esc(c.color)+'" data-paint="'+esc(c.id)+'" aria-pressed="'+(sel===c.id)+'">'+iconSVG(iconOf(c))+'<span>'+esc(c.name)+'</span></button>'
-    ).join("")+'</div></div>';
+    ).join("")+'</div></div></div>';
+}
+/** 塗る色を一覧（タイル）から選ぶ。下から出る画面 */
+function paintListModal(){
+  const sel=UI.fill ? null : UI.paint;
+  openModal(
+    '<h3>塗る色を選ぶ</h3>'+
+    '<div class="tiles">'+activeCats().map(c=>tileHTML(c, c.name, 'data-paint="'+esc(c.id)+'"', sel===c.id)).join("")+'</div>'+
+    '<div class="sheet-actions"><span class="right"><button class="btn ghost" id="pl-close">閉じる</button></span></div>',
+    sheet=>{
+      sheet.querySelector("#pl-close").onclick=closeModal;
+      sheet.addEventListener("click",e=>{
+        const b=e.target.closest("[data-paint]"); if(!b) return;
+        const id=b.dataset.paint;
+        if(UI.fill){ fillWith(id); }
+        else{ UI.paint=id; }
+        closeModal();   // 最後に render() されるので、ここで画面も更新される
+      });
+    },
+    {bottom:true}
+  );
 }
 
 /* なぞって塗る：指（マウス）の動き */
@@ -1431,6 +1454,7 @@ document.getElementById("app").addEventListener("click",e=>{
     case "log-prev": UI.logOffset++; UI.fill=null; render(); window.scrollTo(0,0); break;
     case "log-next": if(UI.logOffset>0){ UI.logOffset--; UI.fill=null; UI.scrollToNow=UI.logOffset===0; render(); if(!UI.scrollToNow) window.scrollTo(0,0); } break;
     case "paint-off": UI.paint=null; render(); break;
+    case "paint-list": paintListModal(); break;
     case "paint-undo": undoPaint(); break;
     case "setup-cancel": S.mode="cloud"; render(); Store.fetchAll(); break;
     case "shortcuts": shortcutModal(); break;
