@@ -154,7 +154,7 @@ const Store = {
     if(S.mode!=="cloud" || this.fetching || this.flushing) return;
     this.fetching=true;
     try{
-      const st=await this.request("GET", {action:"all"});
+      const st=await this.request("POST", {action:"all"});
       if(this.flushing){ return; }            // 送信中に届いた古い返事は使わない
       this.applyServer(st, this.unsent());
       this.ok();

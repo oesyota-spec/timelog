@@ -99,6 +99,7 @@ function doPost(e){
   try{
     var body=JSON.parse((e && e.postData && e.postData.contents) || "{}");
     checkToken_(body.token);
+    if(body.action==="all"){ load_(); return json_(stateResponse_()); }   // 画面用：合言葉を URL に載せないため POST でも受ける
     if(body.action==="sync") return json_(withLock_(function(){ return sync_(body); }));
     if(body.action==="import") return json_(withLock_(function(){ return import_(body.data||{}); }));
     if(body.action==="voice"){

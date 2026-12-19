@@ -17,6 +17,8 @@ const H = 3600000, now = Date.now();
 
 console.log("GASの窓口");
 test("合言葉がないと断る", () => { assert.equal(get({action:"all"}).code, "bad_token"); });
+test("POST でも all が取れる（合言葉を URL に載せない）", () => { const r=post({action:"all", token}); assert.equal(r.ok, true); assert.ok(Array.isArray(r.entries)); });
+test("POST の all も合言葉がないと断る", () => { assert.equal(post({action:"all"}).code, "bad_token"); });
 test("最初は空っぽ", () => { const r=get({action:"all", token}); assert.equal(r.ok, true); assert.equal(r.entries.length, 0); });
 
 test("バックアップを読み込める", () => {
