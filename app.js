@@ -771,6 +771,30 @@ function undoPaint(){
   toast("塗る前に戻しました");
 }
 
+/* ---------- 色のモード（端末ごとに localStorage に保存） ---------- */
+const THEME_KEY="timelog-theme-mode";
+const THEME_MODES=[["auto","自動"],["light","ライト"],["dark","ダーク"]];
+function themeMode(){ const v=LS.get(THEME_KEY); return v==="light"||v==="dark" ? v : "auto"; }
+function applyTheme(){
+  const m=themeMode(), root=document.documentElement;
+  if(m==="auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", m);
+  const metas=document.querySelectorAll('meta[name="theme-color"]');
+  const fixed={light:"#EEF1F4", dark:"#121821"};
+  metas.forEach(el=>{
+    if(!el.dataset.media) el.dataset.media=el.getAttribute("media")||"";
+    if(m==="auto"){ if(el.dataset.media) el.setAttribute("media", el.dataset.media); }
+    else{
+      el.setAttribute("content", fixed[m]);
+      el.setAttribute("media", "all");
+    }
+  });
+  if(m==="auto"){   // 元の色に戻す
+    metas.forEach(el=>el.setAttribute("content", /dark/.test(el.dataset.media) ? fixed.dark : fixed.light));
+  }
+}
+function setThemeMode(m){ LS.set(THEME_KEY, m==="auto" ? null : m); applyTheme(); render(); }
+applyTheme();
+
 /* ---------- 設定 ---------- */
 function renderSettings(){
   const item=(action,label,sub)=>'<button class="menu-item" data-action="'+action+'"><span><b>'+label+'</b><small>'+sub+'</small></span>'+ICON_R+'</button>';
@@ -782,6 +806,11 @@ function renderSettings(){
       item("setup","接続の設定","保存先（GAS）の URL と合言葉")+
       (finePointer() ? item("compact-on","小さく表示","PC で画面の端に置いて使う") : '')+
     '</div>'+
+    '<h2 class="sub-note" style="margin:22px 4px 8px;font-size:13px;font-weight:700">色のモード</h2>'+
+    '<div class="seg" role="group" aria-label="色のモード">'+
+      THEME_MODES.map(t=>'<button data-theme-mode="'+esc(t[0])+'" aria-pressed="'+(themeMode()===t[0])+'">'+esc(t[1])+'</button>').join("")+
+    '</div>'+
+    '<p class="sub-note" style="margin:6px 4px 0">「自動」は、この端末の設定に合わせます。この端末だけに保存されます。</p>'+
     '<p class="sub-note" style="text-align:center;margin-top:18px">記録はあなたの Google スプレッドシートに保存されます。</p>';
 }
 
@@ -1437,6 +1466,7 @@ document.getElementById("app").addEventListener("click",e=>{
   }
   const b=e.target.closest("button"); if(!b) return;
   const d=b.dataset;
+  if(d.themeMode){ setThemeMode(d.themeMode); return; }
   if(d.paint){ if(UI.fill){ fillWith(d.paint); return; } UI.paint = UI.paint===d.paint ? null : d.paint; render(); return; }
   if(d.gapS){ entryModal(null, dayKey(+d.gapS), {s:+d.gapS, e:+d.gapE}); return; }
   if(d.tab){ UI.tab=d.tab; UI.fill=null; UI.anSel=null; if(d.tab==="log"){ UI.logOffset=0; UI.scrollToNow=true; } render(); if(!UI.scrollToNow) window.scrollTo(0,0); return; }

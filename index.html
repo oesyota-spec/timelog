@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>タイムログ</title>
+<script>
+/* 色のモードを、画面が出る前に反映する（ちらつき防止） */
+(function(){try{var m=localStorage.getItem("timelog-theme-mode");
+if(m==="light"||m==="dark"){document.documentElement.setAttribute("data-theme",m);}}catch(e){}})();
+</script>
 <meta name="theme-color" content="#EEF1F4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121821" media="(prefers-color-scheme: dark)">
 <!-- ホーム画面に追加したとき、アプリのように全画面で開くための設定 -->
