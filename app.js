@@ -365,7 +365,7 @@ function render(){
   app.innerHTML = '<main>'+body+footer()+'</main>'+(ready ? shiftBarHTML()+undoBarHTML()+(UI.tab==="log" ? paintBarHTML() : '')+tabBar() : '');
   restoreInput(keep);
   { const on=app.querySelector('.paint-chip[aria-pressed="true"]'), row=on && on.parentElement;   // 選択中の色が見える位置に
-    if(row) row.scrollLeft=Math.max(0, on.offsetLeft-row.offsetLeft-16); }
+    if(row) row.scrollLeft=Math.max(0, on.offsetLeft-16); }
   if(UI.scrollToFill){ UI.scrollToFill=false; UI.scrollToNow=false; const f=document.getElementById("tlFill"); if(f) f.scrollIntoView({block:"center"}); }
   if(UI.scrollToNow){ UI.scrollToNow=false; const n=document.getElementById("tlNow"); if(n) n.scrollIntoView({block:"center"}); else window.scrollTo(0,0); }
   setTimeout(maybeHashVoice,0);
